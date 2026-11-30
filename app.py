@@ -362,8 +362,8 @@ def make_handler(service, auth_service=None, project_service=None, file_service=
 
 def main():
     parser = argparse.ArgumentParser(description="Antijira · gestión de tareas")
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8085)
+    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=10000)
     parser.add_argument("--init-db", action="store_true", help="Comprobar MongoDB y crear índices y contadores")
     parser.add_argument("--init-admin", action="store_true", help="Crear una sola vez el administrador permanente")
     args = parser.parse_args()
