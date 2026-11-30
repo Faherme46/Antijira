@@ -1,0 +1,9 @@
+{
+  "protocol": "scp",
+  "executable": "scp",
+  "identity_file": "contoda.pem",
+  "source_root": "/var/www/pre",
+  "destination_user": "ubuntu",
+  "destination_host": "50.17.233.172",
+  "destination_root": "/var/www/html"
+}

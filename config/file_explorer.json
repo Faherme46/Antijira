@@ -1,0 +1,5 @@
+{
+  "source_file": "path_example.json",
+  "timeout_seconds": 10,
+  "headers": {}
+}

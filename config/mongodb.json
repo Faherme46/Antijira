@@ -1,0 +1,7 @@
+{
+  "uri": "mongodb+srv://desarrollocontoda_db_user:eDZzDM7adipUy9ed@clustercontoda.lweyfl5.mongodb.net/",
+  "database": "antijira",
+  "timeout_ms": 5000,
+  "host": "127.0.0.1",
+  "port": "8085"
+}
