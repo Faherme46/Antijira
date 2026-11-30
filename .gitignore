@@ -7,4 +7,6 @@ config/google_sheets.json
 *.log
 .runtime/
 mongodb.json
+file_explorer.json
+file_transfer.json
 .mongodb/

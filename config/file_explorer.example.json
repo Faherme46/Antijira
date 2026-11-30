@@ -1,0 +1,8 @@
+{
+  "endpoint": "https://servidor.example/api/files",
+  "source_file": "",
+  "timeout_seconds": 10,
+  "headers": {
+    "Authorization": "Bearer CAMBIA_ESTE_TOKEN"
+  }
+}

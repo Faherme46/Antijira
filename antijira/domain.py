@@ -84,9 +84,13 @@ def parameters():
         raise AppError("saturday_workers debe contener personas configuradas.", 503)
     if not isinstance(data.get("code_prefix"), str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,15}", data["code_prefix"]):
         raise AppError("code_prefix debe ser un prefijo alfanumérico válido.", 503)
+    if not isinstance(data.get("project_code_prefix"), str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,15}", data["project_code_prefix"]):
+        raise AppError("project_code_prefix debe ser un prefijo alfanumérico válido.", 503)
     for key, low, high in (("code_digits", 1, 10), ("upcoming_days", 0, 365)):
         if type(data.get(key)) is not int or not low <= data[key] <= high:
             raise AppError(f"Configuración inválida: {key}.", 503)
+    if type(data.get("project_code_digits")) is not int or not 1 <= data["project_code_digits"] <= 10:
+        raise AppError("Configuración inválida: project_code_digits.", 503)
     return data
 
 

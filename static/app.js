@@ -1,6 +1,6 @@
 "use strict";
 const $ = (selector) => document.querySelector(selector);
-const state = { config: null, tasks: [], csrf: "", loaded: false, busy: false, view: "board", editing: null, baseline: null };
+const state = { config: null, tasks: [], csrf: "", loaded: false, busy: false, view: "board", editing: null, baseline: null, projectForNew: null, originDevelopment: null };
 const palette = ["#9aa889", "#d5a063", "#a297bf", "#6a9c88", "#729caa", "#bd8d94"];
 const DAY = 86400000;
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
@@ -13,6 +13,19 @@ const isDone = task => state.config.completed_statuses.includes(task.status);
 const isOverdue = task => task.planned_end && task.planned_end < localToday() && !isDone(task) && !task.actual_end;
 const isUpcoming = task => !isDone(task) && !task.actual_start && dayNumber(task.planned_start) >= dayNumber(localToday()) && dayNumber(task.planned_start) <= dayNumber(localToday()) + state.config.upcoming_days;
 const statusColor = status => palette[Math.max(0, state.config.statuses.indexOf(status)) % palette.length];
+const canEditTask = task => window.authState?.user?.role === "admin" || Boolean(task && window.authState?.user?.assignee && window.authState.user.assignee === task.assignee);
+function allowedTaskStatuses(task) {
+  if (!task) return window.authState?.user?.role === "admin" ? state.config.statuses.filter(status => status !== "SUBIDA") : [state.config.statuses[0]];
+  if (!canEditTask(task)) return [task.status];
+  const next = {"PENDIENTE":["EN CURSO"],"EN CURSO":["EN PRUEBAS"],"POR SUBIR":["TERMINADO"],"SUBIDA":["TERMINADO"]};
+  if (window.authState?.user?.role === "admin") {
+    next["EN PRUEBAS"]=["POR SUBIR"];
+    next["EN PAUSA"]=["PENDIENTE","EN CURSO","EN PRUEBAS","POR SUBIR","TERMINADO"];
+    ["PENDIENTE","EN CURSO","EN PRUEBAS","POR SUBIR"].forEach(status=>next[status]=[...(next[status]||[]),"EN PAUSA"]);
+  }
+  return [...new Set([task.status,...(next[task.status]||[])])];
+}
+const canMoveTaskTo = (task,status) => canEditTask(task) && allowedTaskStatuses(task).includes(status) && status !== task.status;
 
 async function api(path, options = {}) {
   let response;
@@ -53,7 +66,7 @@ function setBusy(busy) {
   $("#refresh").disabled = busy;
   $("#table-refresh").disabled = busy;
   document.querySelectorAll("#task-table input, #task-table select, #task-table button").forEach(el => el.disabled = busy || el.dataset.locked === "true");
-  $("#save-task").disabled = busy || !state.config;
+  $("#save-task").disabled = busy || !state.config || Boolean(state.editing && !canEditTask(state.editing));
   $("#save-task").textContent = busy ? "Procesando…" : state.editing ? "Guardar cambios ↗" : "Registrar tarea ↗";
 }
 
@@ -69,7 +82,8 @@ async function loadConfig() {
   const data = await api("/api/config");
   state.config = data.parameters;
   state.csrf = data.csrf_token;
-  [["assignee", "people"], ["complexity", "complexities"], ["status", "statuses"]].forEach(([field, key]) => populate(`#task-${field}`, state.config[key], "Selecciona una opción", true));
+  [["assignee", "people"], ["complexity", "complexities"]].forEach(([field, key]) => populate(`#task-${field}`, state.config[key], "Selecciona una opción", true));
+  populate("#task-status", allowedTaskStatuses(state.editing), "Selecciona una opción", true);
   categoryOptions("#task-category", false);
   if (!$("#task-status").value) $("#task-status").value = state.config.statuses[0];
   updateFilterOptions();
@@ -80,7 +94,7 @@ function updateFilterOptions() {
   populateMulti("#filter-person", union("people", "assignee"), "Todos los responsables");
   populateMulti("#filter-status", union("statuses", "status"), "Todos los estados");
   const priorities = [...new Set(state.tasks.map(t => String(t.priority)).filter(Boolean))].sort((a, b) => Number(String(b).replace(",", ".")) - Number(String(a).replace(",", ".")));
-  populateMulti("#filter-priority", priorities, "Todas las prioridades");
+  
   categoryOptions("#filter-category", true);
 }
 
@@ -105,7 +119,7 @@ function updateMultiLabel(selector, emptyLabel) {
   summary.textContent = selected.length === total && total ? emptyLabel : !selected.length ? "Ninguno seleccionado" : selected.length === 1 ? selected[0] : `${selected.length} seleccionados`;
 }
 
-const multiLabels = {"filter-person":"Todos los responsables", "filter-status":"Todos los estados", "filter-priority":"Todas las prioridades"};
+const multiLabels = {"filter-person":"Todos los responsables", "filter-status":"Todos los estados",};
 function setMultiSelection(control, checked) {
   control.querySelectorAll("input[type=checkbox]").forEach(input => input.checked = checked);
   updateMultiLabel("#" + control.id, multiLabels[control.id]);
@@ -121,7 +135,12 @@ async function refresh(keepNotice = false) {
     state.tasks = data.tasks;
     state.loaded = true;
     updateFilterOptions();
+    if (window.loadProjectData && ["timeline", "projects"].includes(state.view)) {
+      try { await loadProjectData(false); } catch (projectError) { console.warn(projectError.message); }
+    }
     if (data.warnings.length) notice(data.warnings.join(" "));
+    if (window.loadFileNotifications) window.loadFileNotifications();
+    if (window.loadNotifications) window.loadNotifications();
   } catch (error) {
     state.loaded = false;
     state.tasks = [];
@@ -134,16 +153,19 @@ async function refresh(keepNotice = false) {
 
 function filteredTasks() {
   const number = value => Number(String(value).replace(",", ".")) || -Infinity;
-  const category = $("#filter-category").value, people = multiValues("#filter-person"), statuses = multiValues("#filter-status"), priorities = multiValues("#filter-priority");
-  return state.tasks.filter(task => (!category || task.category === category) && people.has(String(task.assignee)) && statuses.has(String(task.status)) && priorities.has(String(task.priority))).sort((a, b) => number(b.priority) - number(a.priority));
+  const category = $("#filter-category").value, people = multiValues("#filter-person"), statuses = multiValues("#filter-status"),  query = $("#filter-task-query").value.trim().toLocaleLowerCase("es-CO");
+  return state.tasks.filter(task => (!query || [task.name,task.code].some(value=>String(value||"").toLocaleLowerCase("es-CO").includes(query))) && (!category || task.category === category) && people.has(String(task.assignee)) && statuses.has(String(task.status)) ).sort((a, b) => number(b.priority) - number(a.priority));
 }
 
 function switchView() {
   const requested = location.hash.slice(1);
-  state.view = ["board", "timeline", "create", "table", "admin"].includes(requested) && (requested !== "admin" || window.authState?.user?.role === "admin") ? requested : "board";
+  state.view = ["board", "timeline", "create", "table", "projects", "quality", "files", "admin"].includes(requested) && (requested !== "admin" || window.authState?.user?.role === "admin") ? requested : "board";
   const headings = { board: ["Tablero de tareas", "Tu trabajo, en perspectiva", "Prioridades claras. Un equipo conectado. Todo en un mismo tablero."], timeline: ["Cronograma", "Un plan que toma forma", "Conecta las fechas con el trabajo y encuentra el ritmo de tu equipo."], create: ["Registrar tarea", "Dale espacio a lo que sigue", "Convierte una idea en un siguiente paso claro para tu equipo."] };
   headings.table = ["Tabla de tareas", "Los detalles, en una sola vista", "Ajusta prioridades, estados y fechas directamente en cada fila."];
   headings.admin = ["Usuarios y auditoría", "Control del espacio de trabajo", "Crea usuarios y consulta quién realizó cada acción."];
+  headings.projects = ["Proyectos", "Trabajo conectado, avance visible", "Agrupa tareas sin alterar su prioridad ni su planificación."];
+  headings.quality = ["Calidad", "Relaciones que ayudan a aprender", "Distingue quién desarrolló, quién corrigió y qué errores aún no tienen origen conocido."];
+  headings.files = ["Archivos", "Disponibilidad visible, cambios coordinados", "Consulta rutas externas, solicita aprobación y evita ocupaciones incompatibles."];
   const [label, title, subtitle] = headings[state.view];
   $("#breadcrumb").textContent = label;
   $("#page-title").innerHTML = `${title}<span>.</span>`;
@@ -158,9 +180,13 @@ function switchView() {
     if (link.dataset.view === state.view) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
-  ["board", "timeline", "create", "table", "admin"].forEach(view => $(`#${view}-view`).hidden = state.view !== view);
-  ["#overview", "#filters", ".new-task"].forEach(selector => $(selector).hidden = ["create", "admin"].includes(state.view));
+  ["board", "timeline", "create", "table", "projects", "quality", "files", "admin"].forEach(view => $(`#${view}-view`).hidden = state.view !== view);
+  ["#overview", "#filters", ".new-task"].forEach(selector => $(selector).hidden = ["create", "projects", "quality", "files", "admin"].includes(state.view));
   if (state.view === "admin" && window.loadAdmin) window.loadAdmin();
+  if (state.view === "projects" && window.loadProjects) window.loadProjects();
+  if (state.view === "quality" && window.loadQualityStats) window.loadQualityStats();
+  if (state.view === "files" && window.loadFileModule) window.loadFileModule();
+  if (state.view === "timeline" && window.loadProjectData) loadProjectData(false).then(render).catch(error => notice(error.message, "danger"));
   render();
 }
 
@@ -175,7 +201,7 @@ function taskFlag(task) {
 function card(task, index) {
   const code = task.code || `${task.category.toUpperCase()} · fila ${task.row}`;
   return `<button class="task-card compact-card ${isOverdue(task) ? 'is-overdue' : ''} 
-    ${task.dead_time ? 'is-dead-time' : ''}" draggable="true" data-task-index="${index}" type="button" title="${escapeHtml(code + ' · ' + task.name + ' · Prioridad ' + task.priority + ' · ' + task.assignee +
+    ${task.dead_time ? 'is-dead-time' : ''}" draggable="${canEditTask(task)}" data-task-index="${index}" type="button" title="${escapeHtml(code + ' · ' + task.name + ' · Prioridad ' + task.priority + ' · ' + task.assignee +
     (task.dead_time ? ' · Tiempo muerto' : ''))}"><span class="task-priority task-priority-${parseInt(task.priority)}">${task.priority}</span><span class="task-code">${escapeHtml(code)}</span><span class="compact-title">${escapeHtml(task.name)}</span>
     ${task.attachments?.length ? `<span class="attachment-count" title="${task.attachments.length} adjunto(s)">↗ ${task.attachments.length}</span>` : ''}
     ${task.dead_time ? '<span class="dead-time-dot" aria-label="Tiempo muerto" title="Tiempo muerto">●</span>' : ''}</button>`;
@@ -237,8 +263,10 @@ function renderTimeline(tasks) {
   const overlap = range => range && range[0] <= end && range[1] >= start;
   const valid = tasks.filter(t => dateRange(t) || dateRange(t, true));
   const visible = valid.filter(t => overlap(dateRange(t)) || overlap(dateRange(t, true)));
-  $("#timeline-note").textContent = `${visible.length} tareas en este periodo, agrupadas por persona. Se usa una segunda línea únicamente cuando hay superposición.`;
-  if (!visible.length) {
+  const selectedPeople = multiValues("#filter-person");
+  const timelineProjects = (window.projectState?.projects || []).filter(project => project.planned_start && project.planned_end && selectedPeople.has(project.assignee) && overlap([dayNumber(project.planned_start), dayNumber(project.planned_end)]));
+  $("#timeline-note").textContent = `${visible.length} tareas y ${timelineProjects.length} proyectos en este periodo. Las franjas de proyecto no consumen tiempo ni carriles.`;
+  if (!visible.length && !timelineProjects.length) {
     $("#timeline").innerHTML = empty("Un poco de espacio en el calendario", "No hay tareas con fechas en este periodo. Cambia la fecha o los filtros.");
     return;
   }
@@ -260,9 +288,14 @@ function renderTimeline(tasks) {
     return `<button type="button" class="gantt-bar ${actual ? 'actual' : ''}" style="--left:${left}%;--width:${width}%;--lane:${lane};--status-color:${statusColor(task.status)}" title="${escapeHtml(task.code + ' · ' + task.name + ' · ' + label)}" aria-label="${escapeHtml(task.name + ' · ' + label)}" data-task-index="${state.tasks.indexOf(task)}"><span class="task-priority task-priority-sm task-priority-${parseInt(task.priority)}">${escapeHtml(task.priority)}</span>${escapeHtml(task.code)} · ${escapeHtml(task.name)}</button>`;
   };
   const line = today >= start && today <= end ? `<span class="today-line" style="--left:${(today - start + .5) / days * 100}%"></span>` : "";
-  const people = [...new Set(visible.map(task => task.assignee || "Sin responsable"))];
+  const projectBar = project => {
+    const range = [dayNumber(project.planned_start), dayNumber(project.planned_end)], left = (Math.max(range[0], start) - start) / days * 100, width = (Math.min(range[1], end) - Math.max(range[0], start) + 1) / days * 100;
+    return `<button type="button" class="gantt-project-bar" style="--left:${left}%;--width:${width}%" data-timeline-project="${project.id}" title="${escapeHtml(project.code + ' · ' + project.name + ' · ' + project.progress + '%')}">${escapeHtml(project.code)} · ${project.progress}%</button>`;
+  };
+  const people = [...new Set([...visible.map(task => task.assignee || "Sin responsable"), ...timelineProjects.map(project => project.assignee)])];
   const rows = people.map(person => {
     const personTasks = visible.filter(task => (task.assignee || "Sin responsable") === person);
+    const personProjects = timelineProjects.filter(project => project.assignee === person);
     const intervals = [];
     personTasks.forEach(task => [[false, dateRange(task)], [true, dateRange(task, true)]].forEach(([actual, range]) => { if (overlap(range)) intervals.push({ task, actual, range }); }));
     intervals.sort((a, b) => a.range[0] - b.range[0] || a.range[1] - b.range[1]);
@@ -272,9 +305,28 @@ function renderTimeline(tasks) {
       interval.lane = lane; laneEnds[lane] = Math.max(laneEnds[lane], interval.range[1]);
     });
     const lanes = intervals.some(interval => interval.lane === 1) ? 2 : 1;
-    return `<div class="gantt-row" style="--lanes:${lanes}"><div class="gantt-label"><strong>${escapeHtml(person)}</strong><small>${personTasks.length} tarea(s) · ${lanes} línea(s)</small></div><div class="gantt-track">${calendar}${line}${intervals.map(bar).join("")}</div></div>`;
+    return `<div class="gantt-row" style="--lanes:${lanes}"><div class="gantt-label"><strong>${escapeHtml(person)}</strong><small>${personTasks.length} tarea(s) · ${personProjects.length} proyecto(s) · ${lanes} línea(s)</small></div><div class="gantt-track">${calendar}${line}${personProjects.map(projectBar).join("")}${intervals.map(bar).join("")}</div></div>`;
   }).join("");
   $("#timeline").innerHTML = `<div class="gantt" style="--days:${days};min-width:${Math.max(750, days * 30 + 240)}px"><div class="gantt-header"><div class="gantt-label">RESPONSABLE</div><div class="gantt-days">${headers}</div></div>${rows}</div>`;
+}
+
+let taskFileActivityGeneration=0;
+const taskFileStatus=value=>({pending:"Pendiente",approved:"Aprobada",rejected:"Rechazada",cancelled:"Cancelada",uploaded:"Subida confirmada"}[value]||value||"—");
+function taskFilePaths(files,label="archivo(s)"){
+  return `<details><summary>${files.length} ${label}</summary><div>${files.map(file=>`<span>${escapeHtml(file.path)}</span>`).join("")}</div></details>`;
+}
+function renderTaskFileActivity(data){
+  const active=data.active_files.length?data.active_files.map(file=>`<article><b>${escapeHtml(file.name)}</b>${taskFilePaths([file],"ruta en uso")}</article>`).join(""):'<p class="muted-note">No hay archivos en uso.</p>';
+  const availability=data.availability_requests.length?data.availability_requests.map(item=>`<article><header><b>#${item.id} · ${taskFileStatus(item.status)}</b><small>${escapeHtml(new Date(item.created_at).toLocaleString("es-CO"))}</small></header><p>Solicitó ${escapeHtml(item.requester)}</p>${taskFilePaths(item.files)}</article>`).join(""):'<p class="muted-note">No hay solicitudes de disponibilidad.</p>';
+  const uploads=data.upload_requests.length?data.upload_requests.map(item=>`<article><header><b>#${item.id} · ${taskFileStatus(item.status)}</b><small>${escapeHtml(new Date(item.created_at).toLocaleString("es-CO"))}</small></header><p>${item.classification==="night"?"Nocturna":"Diurna"} · ${escapeHtml(item.requester||"")}</p>${taskFilePaths(item.files)}</article>`).join(""):'<p class="muted-note">No hay solicitudes de subida.</p>';
+  $("#task-file-activity-content").innerHTML=`<section><h3>Uso activo</h3>${active}</section><section><h3>Disponibilidad</h3>${availability}</section><section><h3>Subidas</h3>${uploads}</section>`;
+}
+async function loadTaskFileActivity(task=state.editing){
+  const panel=$("#task-file-activity"),content=$("#task-file-activity-content"),generation=++taskFileActivityGeneration;
+  if(!task){panel.hidden=true;content.innerHTML="";return;}
+  panel.hidden=false;content.innerHTML='<p class="muted-note">Consultando actividad de archivos…</p>';
+  try{const data=await api(`/api/task-file-activity?task_id=${task.id}`);if(generation===taskFileActivityGeneration&&state.editing?.id===task.id)renderTaskFileActivity(data);}
+  catch(error){if(generation===taskFileActivityGeneration)content.innerHTML=`<p class="muted-note">${escapeHtml(error.message)}</p>`;}
 }
 
 function showDetail(index) {
@@ -284,14 +336,18 @@ function showDetail(index) {
   state.editing = task;
   const form = $("#task-form");
   form.reset();
+  populate("#task-status", allowedTaskStatuses(task), "Selecciona una opción");
   for (const element of form.elements) {
     if (!element.name) continue;
     const value = String(task[element.name] ?? "");
     if (element.tagName === "SELECT" && value && ![...element.options].some(o => o.value === value)) element.add(new Option(value + " (histórico)", value));
     element.value = value;
   }
+  $("#task-assignee").disabled = window.authState?.user?.role !== "admin";
   $("#task-dead-time").checked = Boolean(task.dead_time);
   renderAttachments(task.attachments || []);
+  if (window.renderTaskProjectControl) renderTaskProjectControl(task);
+  if (window.renderTaskRelationControl) renderTaskRelationControl(task);
   const canEditActualDates = window.authState?.user?.role === "admin";
   ["#task-actual-start", "#task-actual-end"].forEach(selector => {
     $(selector).disabled = !canEditActualDates;
@@ -305,10 +361,12 @@ function showDetail(index) {
   $("#form-title").textContent = "Editar tarea";
   $("#form-code").textContent = task.code || "Se asignará un código al guardar";
 
-  $("#form-error").hidden = true;
+  $("#form-error").hidden = canEditTask(task);
+  $("#form-error").textContent = canEditTask(task) ? "" : "Puedes consultar esta tarea, pero solo su responsable o un administrador puede modificarla.";
   $("#schedule-hint").textContent = task.end_mode === "manual" ? "Entrega histórica o manual. Desmarca la opción para calcularla con días hábiles." : "Entrega automática. Incluye el día de inicio y excluye festivos.";
   setFormRequired(false);
   state.baseline = formValues();
+  loadTaskFileActivity(task);
   setBusy(false);
   location.hash = "create";
   switchView();
@@ -329,6 +387,7 @@ $("#task-form").addEventListener("submit", async event => {
   event.preventDefault();
   if (state.busy || !state.config || !event.target.reportValidity()) return;
   const editing = state.editing;
+  const projectForNew = state.projectForNew;
   let payload = formValues();
   if (editing) {
     payload = Object.fromEntries(Object.entries(payload).filter(([key, value]) => value !== state.baseline[key]));
@@ -347,7 +406,7 @@ $("#task-form").addEventListener("submit", async event => {
     notice(`Tarea ${saved.code} ${editing ? 'actualizada' : 'registrada'} correctamente.`, "success");
     $("#filter-category").value = "";
     document.querySelectorAll(".multi-filter").forEach(control => setMultiSelection(control, true));
-    location.hash = "board";
+    location.hash = projectForNew ? "projects" : "board";
   } catch (error) {
     $("#form-error").textContent = error.message;
     $("#form-error").hidden = false;
@@ -363,11 +422,12 @@ no vuelvas a registrarla.`, "warning");
   }
 });
 $("#filter-category").addEventListener("change", render);
+$("#filter-task-query").addEventListener("input", render);
 $("#refresh").addEventListener("click", () => refresh());
 document.querySelector(".filter-controls").addEventListener("change", event => {
   if (!event.target.matches(".multi-filter input")) return;
   const control = event.target.closest(".multi-filter");
-  const labels = { "filter-person": "Todos los responsables", "filter-status": "Todos los estados", "filter-priority": "Todas las prioridades" };
+  const labels = { "filter-person": "Todos los responsables", "filter-status": "Todos los estados" };
   updateMultiLabel("#" + control.id, labels[control.id]);
   syncScope();
 });
@@ -384,19 +444,20 @@ document.addEventListener("click", event => {
     if (control !== current) control.open = false;
   });
 });
-$("#general-view").addEventListener("click", () => {
-  setMultiSelection($("#filter-person"), true);
-  syncScope();
-});
-$("#person-view").addEventListener("click", () => {
-  const inputs = [...document.querySelectorAll("#filter-person input[type=checkbox]")];
-  if (!multiValues("#filter-person").size || multiValues("#filter-person").size === inputs.length) inputs.forEach((input,index) => input.checked = index === 0);
-  updateMultiLabel("#filter-person", "Todos los responsables");
-  syncScope();
-  $("#filter-person").open = true;
-});
+// $("#general-view").addEventListener("click", () => {
+//   setMultiSelection($("#filter-person"), true);
+//   syncScope();
+// });
+// $("#person-view").addEventListener("click", () => {
+//   const inputs = [...document.querySelectorAll("#filter-person input[type=checkbox]")];
+//   if (!multiValues("#filter-person").size || multiValues("#filter-person").size === inputs.length) inputs.forEach((input,index) => input.checked = index === 0);
+//   updateMultiLabel("#filter-person", "Todos los responsables");
+//   syncScope();
+//   $("#filter-person").open = true;
+// });
 $("#clear-filters").addEventListener("click", () => {
   $("#filter-category").value = "";
+  $("#filter-task-query").value = "";
   document.querySelectorAll(".multi-filter").forEach(control => setMultiSelection(control, true));
   syncScope();
 });
@@ -440,6 +501,13 @@ $("#today-period").addEventListener("click", () => {
   setPeriodPreset($("#timeline-preset").value, localToday());
 });
 document.addEventListener("click", event => {
+  const timelineProject = event.target.closest("[data-timeline-project]");
+  if (timelineProject) {
+    projectState.selected = {id:Number(timelineProject.dataset.timelineProject)};
+    location.hash = "projects";
+    switchView();
+    return;
+  }
   const target = event.target.closest("[data-task-index]");
   if (target) showDetail(Number(target.dataset.taskIndex));
   if (event.target.closest('a[href="#create"]')) {
@@ -487,12 +555,16 @@ $("#attachments-list").addEventListener("click", event => {
   const button = event.target.closest(".remove-attachment");
   if (button) button.closest(".attachment-row").remove();
 });
+$("#refresh-task-file-activity").addEventListener("click",()=>loadTaskFileActivity());
 
 function formValues() {
   const values = Object.fromEntries(new FormData($("#task-form")));
+  values.assignee = $("#task-assignee").value;
   values.dead_time = $("#task-dead-time").checked;
   values.end_mode = $("#task-manual").checked ? "manual" : "auto";
   values.attachments = [...document.querySelectorAll("#attachments-list .attachment-row")].map(row => ({name:row.querySelector(".attachment-name").value.trim(), link:row.querySelector(".attachment-link").value.trim()})).filter(item => item.name || item.link);
+  values.origin_development_id = $("#task-category").value === "error" ? state.originDevelopment?.id ?? null : null;
+  if (state.projectForNew) values.project_id = state.projectForNew.id;
   return values;
 }
 
@@ -503,12 +575,26 @@ function setFormRequired(required) {
 function resetTaskForm() {
   state.editing = null;
   state.baseline = null;
+  state.projectForNew = null;
+  state.originDevelopment = null;
+  taskFileActivityGeneration++;
   scheduleGeneration++;
   $("#task-form").reset();
+  $("#task-assignee").disabled = false;
+  $("#task-project-context").hidden = true;
+  $("#task-project-current").hidden = true;
+  $("#task-project-current").innerHTML = "";
+  $("#task-project-search").hidden = false;
+  $("#task-project-search").value = "";
+  $("#task-project-results").innerHTML = "";
+  if (window.resetTaskRelationControl) resetTaskRelationControl();
+  $("#task-cancel").href = "#board";
   renderAttachments([]);
   ["#task-actual-start", "#task-actual-end"].forEach(selector => $(selector).disabled = false);
   $("#actual-dates-note").hidden = true;
   $("#actual-dates").hidden = true;
+  $("#task-file-activity").hidden = true;
+  $("#task-file-activity-content").innerHTML = "";
   $("#task-end").readOnly = true;
   $("#form-title").textContent = "Una nueva tarea, un nuevo avance";
   $("#form-code").textContent = "Se asignará al guardar";
@@ -516,8 +602,13 @@ function resetTaskForm() {
   $("#schedule-hint").textContent = "Se incluye el día de inicio como primer día de trabajo.";
   $("#form-error").hidden = true;
   if (state.config) {
-    [["assignee", "people"], ["complexity", "complexities"], ["status", "statuses"]].forEach(([field, key]) => populate(`#task-${field}`, state.config[key], "Selecciona una opción"));
+    [["assignee", "people"], ["complexity", "complexities"]].forEach(([field, key]) => populate(`#task-${field}`, state.config[key], "Selecciona una opción"));
+    populate("#task-status", allowedTaskStatuses(null), "Selecciona una opción");
     $("#task-status").value = state.config.statuses[0];
+    if (window.authState?.user?.role !== "admin" && window.authState?.user?.assignee) {
+      $("#task-assignee").value = window.authState.user.assignee;
+      $("#task-assignee").disabled = true;
+    }
     categoryOptions("#task-category", false);
     if ($("#filter-category").value) $("#task-category").value = $("#filter-category").value;
   }
@@ -568,12 +659,14 @@ $("#task-assignee").addEventListener("change", () => {
 $("#task-category").addEventListener("change", () => {
   const category = state.config.categories.find(c => c.id === $("#task-category").value);
   $("#form-code").textContent = state.editing && state.editing.category === category.id ? state.editing.code || "Se asignará al guardar" : `${category.code_prefix}… · consecutivo al guardar`;
+  if (window.handleTaskRelationCategoryChange) handleTaskRelationCategoryChange();
 });
 
 let dragIndex = null;
 $("#board").addEventListener("dragstart", event => {
   const card = event.target.closest("[data-task-index]");
-  if (!card || state.busy) {
+  const task = card ? state.tasks[Number(card.dataset.taskIndex)] : null;
+  if (!card || state.busy || !canEditTask(task)) {
     event.preventDefault();
     return;
   }
@@ -606,6 +699,10 @@ $("#board").addEventListener("drop", async event => {
   document.querySelectorAll(".dragging,.drop-target").forEach(el => el.classList.remove("dragging", "drop-target"));
   const status = column.dataset.dropStatus;
   if (status === task.status) return;
+  if (!canMoveTaskTo(task,status)) {
+    notice(`No tienes permiso para mover ${task.code} de ${task.status} a ${status}.`, "danger");
+    return;
+  }
   setBusy(true);
   let saved = false;
   try {

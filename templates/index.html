@@ -14,11 +14,19 @@
   <link href="/static/styles.css" rel="stylesheet">
   <link href="/static/styles-v2.css" rel="stylesheet">
   <link href="/static/table.css" rel="stylesheet">
+  <link href="/static/projects.css" rel="stylesheet">
+  <link href="/static/quality.css" rel="stylesheet">
+  <link href="/static/files.css" rel="stylesheet">
   <link href="/static/auth.css" rel="stylesheet">
+  <link href="/static/notifications.css" rel="stylesheet">
   <script src="/static/auth.js" defer></script>
   <script src="/static/table.js" defer></script>
   <script src="/static/app.js" defer>
   </script>
+  <script src="/static/projects.js" defer></script>
+  <script src="/static/quality.js" defer></script>
+  <script src="/static/files.js" defer></script>
+  <script src="/static/notifications.js" defer></script>
 </head>
 
 <body>
@@ -43,6 +51,12 @@
         <span aria-hidden="true">▦</span> Cronograma</a>
       <a href="#table" data-view="table" class="nav-link">
         <span aria-hidden="true">☷</span> Tabla de tareas</a>
+      <a href="#projects" data-view="projects" class="nav-link">
+        <span aria-hidden="true">◇</span> Proyectos</a>
+      <a href="#quality" data-view="quality" class="nav-link">
+        <span aria-hidden="true">◎</span> Calidad</a>
+      <a href="#files" data-view="files" class="nav-link">
+        <span aria-hidden="true">▤</span> Archivos <b id="file-notification-count" class="nav-count" hidden></b></a>
       <a href="#create" data-view="create" class="nav-link">
         <span aria-hidden="true">＋</span> Registrar tarea</a>
       <a href="#admin" data-view="admin" class="nav-link admin-only" hidden>
@@ -65,6 +79,14 @@
       <div class="topbar-right">
         <span class="team-label">EQUIPO DE DESARROLLO</span>
         <span class="team-avatar">D</span>
+        <div id="notification-center" class="notification-center" hidden>
+          <button id="notification-bell" class="notification-bell" type="button" aria-label="Notificaciones" aria-expanded="false">♢<b id="notification-count" hidden></b></button>
+          <section id="notification-panel" class="notification-panel" hidden aria-label="Notificaciones recientes">
+            <header><strong>Notificaciones</strong><button id="notifications-read-all" type="button">Marcar todas como leídas</button></header>
+            <button id="enable-browser-notifications" class="browser-notification-button" type="button" hidden>Activar avisos del navegador</button>
+            <div id="notification-list"></div>
+          </section>
+        </div>
         <span id="current-user"></span>
         <button id="logout" type="button" class="btn btn-light">Salir</button>
       </div>
@@ -115,21 +137,22 @@
         </div>
       </section>
       <section id="filters" class="filter-bar" aria-label="Filtros de tareas">
-        <div class="view-switch" role="group" aria-label="Alcance">
+        <!-- <div class="view-switch" role="group" aria-label="Alcance">
           <button id="general-view" class="selected" type="button" aria-pressed="true">Todo el equipo</button>
           <button id="person-view" type="button" aria-pressed="false">Por persona</button>
-        </div>
-        <div class="category-filter">
+        </div> -->
+        <!-- <div class="category-filter">
           <label for="filter-category">Categoría</label>
+        </div> -->
+        <div class="filter-controls">
           <select id="filter-category" class="form-select">
             <option value="">Todas las categorías</option>
           </select>
-        </div>
-        <div class="filter-controls">
+          <input id="filter-task-query" class="form-control task-query-filter" type="search" placeholder="Buscar tarea por nombre o código" aria-label="Buscar tarea por nombre o código">
           <details id="filter-person" class="multi-filter"><summary>Todos los responsables</summary><div class="multi-filter-options"></div></details>
           <details id="filter-status" class="multi-filter"><summary>Todos los estados</summary><div class="multi-filter-options"></div></details>
-          <details id="filter-priority" class="multi-filter"><summary>Todas las prioridades</summary><div class="multi-filter-options"></div></details>
-          <button id="clear-filters" class="btn btn-light" type="button" title="Limpiar filtros">Limpiar</button>
+          <!-- <details id="filter-priority" class="multi-filter"><summary>Todas las prioridades</summary><div class="multi-filter-options"></div></details> -->
+          <button id="clear-filters" class="btn btn-outline-danger" type="button" title="Limpiar filtros">Limpiar</button>
         </div>
       </section>
       <section id="board-view" class="view-panel">
@@ -187,6 +210,7 @@
       <section id="create-view" class="view-panel" hidden>
         <div class="form-layout">
           <form id="task-form" class="task-form">
+            <div id="task-project-context" class="project-context" hidden></div>
             <div class="form-heading">
               <span class="form-number">
                 <strong id="form-code">#</strong>
@@ -233,12 +257,30 @@
                 <div class="attachments-heading"><div><label class="form-label">Adjuntos mediante enlaces</label><p class="muted-note">Agrega un nombre y un vínculo HTTP/HTTPS por cada recurso.</p></div><button id="add-attachment" type="button" class="btn btn-light">＋ Agregar enlace</button></div>
                 <div id="attachments-list"></div>
               </div>
+              <section id="task-file-activity" class="col-12 task-file-activity" hidden>
+                <div class="task-file-activity-heading"><div><label class="form-label">Solicitudes y uso de archivos</label><p class="muted-note">Actividad de disponibilidad y subida asociada con esta tarea.</p></div><button id="refresh-task-file-activity" type="button" class="btn btn-light">↻ Actualizar</button></div>
+                <div id="task-file-activity-content" class="task-file-activity-content"></div>
+              </section>
               <div class="col-md-6">
                 <label class="form-label" for="task-assignee">Responsable
                   <span>*</span>
                 </label>
                 <select id="task-assignee" name="assignee" class="form-select" required>
                 </select>
+              </div>
+              <div class="col-md-6 task-project-field">
+                <label class="form-label" for="task-project-search">Proyecto</label>
+                <div id="task-project-current" class="task-project-current" hidden></div>
+                <input id="task-project-search" class="form-control" type="search" placeholder="Buscar por código o nombre" autocomplete="off">
+                <div id="task-project-results" class="search-results"></div>
+              </div>
+              <div id="task-origin-field" class="col-12 task-origin-field" hidden>
+                <label id="task-origin-label" class="form-label" for="task-origin-search">Desarrollo de origen (opcional)</label>
+                <p id="task-origin-help" class="muted-note">Relaciona este error con la tarea de desarrollo donde se originó, sin modificar su planificación ni proyecto.</p>
+                <div id="task-origin-current" class="task-origin-current" hidden></div>
+                <input id="task-origin-search" class="form-control" type="search" placeholder="Buscar desarrollo por código o nombre" autocomplete="off">
+                <div id="task-origin-results" class="search-results"></div>
+                <div id="task-related-errors" class="task-related-errors" hidden></div>
               </div>
               <div class="col-md-6">
                 <label class="form-label" for="task-status">Estado <span>*</span>
@@ -314,7 +356,7 @@
             <div id="form-error" class="alert alert-danger" role="alert" hidden>
             </div>
             <div class="form-actions">
-              <a href="#board" class="btn btn-light">Cancelar</a>
+              <a id="task-cancel" href="#board" class="btn btn-light">Cancelar</a>
               <button class="btn btn-primary" id="save-task" type="submit" disabled>Registrar tarea <span
                   aria-hidden="true">↗</span>
               </button>
@@ -333,6 +375,46 @@
           </aside>
         </div>
       </section>
+      <section id="projects-view" class="view-panel" hidden>
+        <div class="project-toolbar">
+          <div><label for="project-filter-person">Responsable</label><select id="project-filter-person" class="form-select"><option value="">Todos</option></select></div>
+          <div><label for="project-filter-status">Estado</label><select id="project-filter-status" class="form-select"><option value="">Todos</option><option>Pendiente</option><option>En curso</option><option>Terminado</option></select></div>
+          <button id="new-project" type="button" class="btn btn-primary">＋ Nuevo proyecto</button>
+        </div>
+        <div id="project-person-stats" class="project-person-stats"></div>
+        <div class="projects-layout">
+          <div><div id="projects-list" class="projects-list"></div></div>
+          <div id="project-detail" class="project-detail" hidden></div>
+        </div>
+      </section>
+      <section id="quality-view" class="view-panel" hidden>
+        <div class="section-heading"><h2>Indicadores de calidad</h2><button id="quality-refresh" class="refresh-button" type="button">↻ Actualizar</button></div>
+        <p class="quality-disclaimer">Estos indicadores describen errores registrados y relaciones conocidas. No son una medición absoluta de defectos ni una atribución automática de culpabilidad.</p>
+        <div id="quality-summary" class="quality-summary"></div>
+        <div class="quality-grid">
+          <section class="quality-panel"><h3>Responsable del desarrollo</h3><p class="muted-note">Errores atribuidos al desarrollo, aunque la corrección la realice otra persona.</p><div id="quality-development-owners"></div></section>
+          <section class="quality-panel"><h3>Responsable de la corrección</h3><p class="muted-note">Errores asignados a cada persona para su corrección.</p><div id="quality-correction-owners"></div></section>
+        </div>
+        <section class="quality-panel quality-developments"><h3>Errores registrados por desarrollo</h3><div id="quality-developments"></div></section>
+      </section>
+      <section id="files-view" class="view-panel" hidden>
+        <div class="section-heading"><h2>Explorador y disponibilidad</h2><button id="files-refresh" class="refresh-button" type="button">↻ Actualizar origen</button></div>
+        <div class="file-activity-tabs" role="tablist" aria-label="Disponibilidad y usos de archivos"><button type="button" class="selected" data-file-activity="request">Solicitar disponibilidad</button><button type="button" data-file-activity="pending">Disponibilidad pendiente</button><button type="button" data-file-activity="history">Historial de disponibilidad</button><button type="button" data-file-activity="active">Mis usos activos</button></div>
+        <section id="file-request-create-panel">
+          <div class="files-toolbar">
+            <div class="file-task-picker"><label for="file-task-search">Tarea existente</label><input id="file-task-search" class="form-control" type="search" placeholder="Buscar tarea por código o nombre" autocomplete="off"><div id="file-task-results" class="search-results"></div><div id="file-selected-task" hidden></div></div>
+            <div><label for="file-search">Buscar archivo</label><input id="file-search" class="form-control" type="search" placeholder="Nombre o ruta"></div>
+            <div class="file-actions"><button id="associate-files" class="btn btn-light" type="button" disabled>Asociar a tarea</button><button id="request-files" class="btn btn-primary" type="button" disabled>Solicitar disponibilidad</button></div>
+          </div>
+          <div class="file-legend"><span class="available">● Disponible</span><span class="pending">● Pendiente de aprobación</span><span class="in-use">● En uso</span></div>
+          <section class="file-panel"><h3>Archivos del sistema externo</h3><p id="file-catalog-note" class="muted-note"></p><div id="file-tree" class="file-tree"></div></section>
+        </section>
+        <section id="file-requests-panel" class="file-panel" hidden><div class="section-heading"><h3 id="file-requests-title">Solicitudes pendientes de disponibilidad</h3></div><div class="history-filters"><input id="file-request-search" class="form-control" type="search" placeholder="Buscar por tarea o código"><select id="file-request-responsible" class="form-select"><option value="">Todas las personas</option></select></div><div id="file-requests"></div></section>
+        <section id="active-file-uses-panel" class="file-panel" hidden><h3>Usos activos</h3><p class="muted-note">Selecciona una tarea para asociar más archivos o solicitar su subida.</p><div id="active-file-uses"></div></section>
+        <section id="upload-request-create" class="file-panel upload-request-create" hidden><h3>Nueva solicitud de subida</h3><p id="upload-request-task-note" class="muted-note"></p><form id="upload-request-form"><fieldset><legend>Archivos asociados y aprobados</legend><div id="upload-associated-files"></div></fieldset><label class="form-label" for="upload-comments">Comentarios e instrucciones</label><textarea id="upload-comments" class="form-control" rows="3" maxlength="15000"></textarea><label class="form-label" for="upload-sql-text">SQL asociado</label><textarea id="upload-sql-text" class="form-control sql-input" rows="7" maxlength="524288" placeholder="Pega aquí la consulta o script. Antijira no lo ejecutará."></textarea><label class="form-label" for="upload-sql-file">Adjuntar archivo SQL</label><input id="upload-sql-file" class="form-control" type="file" accept=".sql,text/plain,application/sql"><small class="muted-note">Solo archivos .sql de máximo 512 KB. El contenido se almacenará de forma privada en MongoDB.</small><div id="upload-request-message" class="muted-note mt-2"></div><button class="btn btn-primary mt-3" type="submit">Crear solicitud de subida</button></form></section>
+        <section id="upload-requests-panel" class="file-panel upload-requests-panel"><div class="section-heading"><h3 id="upload-requests-title">Solicitudes pendientes de subida</h3><button id="upload-requests-refresh" class="refresh-button" type="button">↻ Actualizar</button></div><div class="upload-view-tabs" role="tablist" aria-label="Solicitudes de subida"><button type="button" class="selected" data-upload-view="pending">Pendientes</button><button type="button" data-upload-view="history">Historial de subidas</button></div><div class="upload-filters"><input id="upload-filter-task" class="form-control" type="search" placeholder="Buscar por tarea o código"><select id="upload-filter-responsible" class="form-select"><option value="">Todos los responsables</option></select><select id="upload-filter-classification" class="form-select"><option value="">Diurnas y nocturnas</option><option value="day">Diurnas</option><option value="night">Nocturnas</option></select></div><div class="upload-request-columns"><div><h4>☀ Subidas diurnas</h4><div id="day-upload-requests"></div></div><div class="night-upload-column"><h4>🌙 Subidas nocturnas</h4><div id="night-upload-requests"></div></div></div><div id="upload-history-list" class="upload-history-list" hidden></div></section>
+        <section class="file-panel file-statistics"><h3>Estadísticas de respuesta</h3><div id="file-stats"></div></section>
+      </section>
       <section id="admin-view" class="view-panel" hidden>
         <div class="admin-grid">
           <form id="user-form" class="task-form">
@@ -340,9 +422,11 @@
             <label class="form-label" for="new-username">Usuario</label><input id="new-username" class="form-control" autocomplete="off" minlength="3" maxlength="40" required>
             <label class="form-label mt-3" for="new-password">Contraseña temporal</label><input id="new-password" type="password" class="form-control" autocomplete="new-password" minlength="10" maxlength="256" required>
             <label class="form-label mt-3" for="new-role">Rol</label><select id="new-role" class="form-select"><option value="user">Usuario</option><option value="admin">Administrador</option></select>
+            <label class="form-label mt-3" for="new-user-assignee">Responsable asociado</label><select id="new-user-assignee" class="form-select"><option value="">Sin asociación</option></select><small class="muted-note">Permite identificar cuáles tareas están asignadas a esta cuenta. Los administradores conservan acceso total.</small>
             <div id="user-form-message" class="muted-note mt-3" role="status"></div><button class="btn btn-primary mt-3" type="submit">Crear usuario</button>
           </form>
           <div class="admin-panel"><h2>Usuarios</h2><div id="users-list"></div></div>
+          <div class="admin-panel"><h2>Rutas de subida nocturna</h2><p class="muted-note">Las demás rutas se consideran de subida diurna. Esta clasificación es informativa y no aplica restricciones horarias.</p><form id="night-upload-rule-form"><label class="form-label" for="night-upload-path">Ruta completa normalizada</label><div class="input-group"><input id="night-upload-path" class="form-control" placeholder="modules/cartera/archivo.php" required><button class="btn btn-primary" type="submit">Agregar</button></div><div id="night-upload-rule-message" class="muted-note mt-2" role="status"></div></form><div id="night-upload-rules" class="night-upload-rules"></div></div>
           <div class="admin-panel audit-panel"><h2>Actividad reciente</h2><div id="audit-list"></div></div>
         </div>
       </section>
@@ -361,6 +445,7 @@
     <dl id="detail-fields">
     </dl>
   </dialog>
+  <dialog id="upload-request-dialog" class="project-dialog" aria-labelledby="upload-request-detail-title"><div class="detail-header"><span class="eyebrow">SOLICITUD DE SUBIDA</span><button id="close-upload-request" type="button" class="btn btn-light">✕</button></div><h2 id="upload-request-detail-title"></h2><div id="upload-request-detail"></div></dialog>
   <dialog id="login-dialog" class="login-dialog" aria-labelledby="login-title">
     <form id="login-form">
       <div class="brand login-brand"><span class="brand-mark">a<span>j</span></span> antijira<span class="brand-dot">.</span></div>
@@ -369,6 +454,17 @@
       <label class="form-label mt-3" for="login-password">Contraseña</label><input id="login-password" type="password" class="form-control" autocomplete="current-password" required>
       <div id="login-error" class="alert alert-danger mt-3" role="alert" hidden></div>
       <button class="btn btn-primary w-100 mt-3" type="submit">Entrar</button>
+    </form>
+  </dialog>
+  <dialog id="project-dialog" class="project-dialog" aria-labelledby="project-form-title">
+    <form id="project-form">
+      <div class="detail-header"><span class="eyebrow">PROYECTO</span><button id="close-project-form" type="button" class="btn btn-light">✕</button></div>
+      <h2 id="project-form-title">Nuevo proyecto</h2>
+      <label class="form-label" for="project-name">Nombre <span>*</span></label><input id="project-name" class="form-control" minlength="3" maxlength="300" required>
+      <label class="form-label mt-3" for="project-description">Descripción</label><textarea id="project-description" class="form-control" rows="5" maxlength="15000"></textarea>
+      <label class="form-label mt-3" for="project-assignee">Responsable <span>*</span></label><select id="project-assignee" class="form-select" required></select>
+      <div id="project-form-error" class="alert alert-danger mt-3" hidden></div>
+      <div class="form-actions"><button type="button" id="cancel-project-form" class="btn btn-light">Cancelar</button><button class="btn btn-primary" type="submit">Guardar proyecto</button></div>
     </form>
   </dialog>
 </body>

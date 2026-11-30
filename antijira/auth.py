@@ -6,7 +6,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from pymongo import ReturnDocument
-from .domain import AppError
+from .domain import AppError, parameters
 
 
 def username_key(value):
@@ -24,6 +24,19 @@ def validate_password(value):
     if not isinstance(value, str) or len(value) < 10 or len(value) > 256:
         raise AppError("La contraseña debe tener entre 10 y 256 caracteres.")
     return value
+
+
+def actor_assignee(actor, people=None):
+    """Resuelve la persona asociada a una cuenta; administradores no se restringen."""
+    if not actor or actor.get("role") == "admin":
+        return None
+    people = people or parameters()["people"]
+    assigned = actor.get("assignee")
+    if assigned in people:
+        return assigned
+    key = re.sub(r"[^a-z0-9]", "", str(actor.get("username", "")).casefold())
+    matches = [person for person in people if re.sub(r"[^a-z0-9]", "", person.casefold()) == key]
+    return matches[0] if len(matches) == 1 else None
 
 
 def hash_password(password, salt=None):
@@ -69,6 +82,7 @@ class AuthService:
     @staticmethod
     def public_user(user):
         return {"id": user["_id"], "username": user["username"], "role": user["role"],
+                "assignee": user.get("assignee"),
                 "active": bool(user.get("active", True)), "permanent": bool(user.get("permanent", False)),
                 "created_at": user.get("created_at").isoformat() if isinstance(user.get("created_at"), datetime) else user.get("created_at", "")}
 
@@ -80,9 +94,13 @@ class AuthService:
         role = payload.get("role", "user")
         if role not in ("user", "admin"):
             raise AppError("El rol debe ser user o admin.")
+        assignee = payload.get("assignee") or None
+        if assignee is not None and assignee not in parameters()["people"]:
+            raise AppError("Selecciona un responsable configurado válido.")
         now = datetime.now(timezone.utc)
         user = {"_id": self.store._next("user_id"), "username": username, "username_key": username_key(username),
-                "password": hash_password(password), "role": role, "active": True, "permanent": False,
+                "password": hash_password(password), "role": role, "assignee": assignee,
+                "active": True, "permanent": False,
                 "created_at": now, "created_by": actor["username"], "failed_logins": 0}
         try:
             self.store.db.users.insert_one(user)
@@ -91,13 +109,31 @@ class AuthService:
             if isinstance(exc, DuplicateKeyError):
                 raise AppError("Ese nombre de usuario ya existe.", 409) from exc
             raise
-        self.store.record_audit("user.create", actor, {"user_id": user["_id"], "username": username, "role": role})
+        self.store.record_audit("user.create", actor, {"user_id": user["_id"], "username": username, "role": role,
+            "assignee": assignee})
         return self.public_user(user)
 
     def list_users(self, actor):
         if actor.get("role") != "admin":
             raise AppError("Solo el administrador puede consultar usuarios.", 403)
         return [self.public_user(user) for user in self.store.db.users.find().sort("username_key", 1)]
+
+    def update_user_assignee(self, user_id, value, actor):
+        if actor.get("role") != "admin":
+            raise AppError("Solo el administrador puede asociar responsables.", 403)
+        if type(user_id) is not int:
+            raise AppError("Referencia de usuario inválida.")
+        assignee = value or None
+        if assignee is not None and assignee not in parameters()["people"]:
+            raise AppError("Selecciona un responsable configurado válido.")
+        user = self.store.db.users.find_one({"_id": user_id})
+        if not user:
+            raise AppError("El usuario no existe.", 404)
+        self.store.db.users.update_one({"_id": user_id}, {"$set": {"assignee": assignee}})
+        self.store.record_audit("user.assignee_update", actor, {"user_id": user_id,
+            "username": user.get("username"), "previous_assignee": user.get("assignee"), "assignee": assignee})
+        user["assignee"] = assignee
+        return self.public_user(user)
 
     def login(self, username, password, remote_address=""):
         self._ready()

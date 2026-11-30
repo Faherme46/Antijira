@@ -1,0 +1,9 @@
+{
+  "protocol": "scp",
+  "executable": "scp",
+  "identity_file": "servidor.pem",
+  "source_root": "/var/www/pre",
+  "destination_user": "usuario",
+  "destination_host": "servidor.example",
+  "destination_root": "/var/www/html"
+}

@@ -13,18 +13,30 @@ from antijira.locking import InstanceLock
 from antijira.mongo_service import MongoTaskService
 from antijira.mongodb import MongoStore
 from antijira.auth import AuthService
+from antijira.project_service import ProjectService
+from antijira.file_catalog import ExternalFileCatalog
+from antijira.file_availability import FileAvailabilityService
+from antijira.notifications import NotificationService
 
 ASSETS = {"/": ("templates/index.html", "text/html; charset=utf-8"),
           "/static/app.js": ("static/app.js", "text/javascript; charset=utf-8"),
           "/static/auth.js": ("static/auth.js", "text/javascript; charset=utf-8"),
           "/static/table.js": ("static/table.js", "text/javascript; charset=utf-8"),
+          "/static/projects.js": ("static/projects.js", "text/javascript; charset=utf-8"),
+          "/static/quality.js": ("static/quality.js", "text/javascript; charset=utf-8"),
+          "/static/files.js": ("static/files.js", "text/javascript; charset=utf-8"),
+          "/static/notifications.js": ("static/notifications.js", "text/javascript; charset=utf-8"),
           "/static/auth.css": ("static/auth.css", "text/css; charset=utf-8"),
+          "/static/notifications.css": ("static/notifications.css", "text/css; charset=utf-8"),
           "/static/table.css": ("static/table.css", "text/css; charset=utf-8"),
+          "/static/projects.css": ("static/projects.css", "text/css; charset=utf-8"),
+          "/static/quality.css": ("static/quality.css", "text/css; charset=utf-8"),
+          "/static/files.css": ("static/files.css", "text/css; charset=utf-8"),
           "/static/styles-v2.css": ("static/styles-v2.css", "text/css; charset=utf-8"),
           "/static/styles.css": ("static/styles.css", "text/css; charset=utf-8")}
 
 
-def make_handler(service, auth_service=None):
+def make_handler(service, auth_service=None, project_service=None, file_service=None, notification_service=None):
     csrf_token = secrets.token_urlsafe(32)
 
     class Handler(BaseHTTPRequestHandler):
@@ -85,7 +97,8 @@ def make_handler(service, auth_service=None):
 
         def do_GET(self):
             try:
-                path = urlsplit(self.path).path
+                parsed_url = urlsplit(self.path)
+                path = parsed_url.path
                 if path in ASSETS:
                     name, mime = ASSETS[path]
                     return self.reply(200, (ROOT / name).read_bytes(), mime)
@@ -98,6 +111,80 @@ def make_handler(service, auth_service=None):
                 if path == "/api/tasks":
                     self.require_user()
                     return self.reply(200, service.list_tasks())
+                parts = path.strip("/").split("/")
+                if path == "/api/tasks/search":
+                    user = self.require_user()
+                    from urllib.parse import parse_qs
+                    return self.reply(200, {"tasks": service.search_tasks(parse_qs(parsed_url.query).get("q", [""])[0], user)})
+                if path == "/api/file-uses" and file_service:
+                    return self.reply(200, {"uses": file_service.active_uses(self.require_user())})
+                if path == "/api/files/catalog" and file_service:
+                    self.require_user()
+                    from urllib.parse import parse_qs
+                    force = parse_qs(parsed_url.query).get("refresh", ["0"])[0] == "1"
+                    return self.reply(200, file_service.catalog_tree(force))
+                if path == "/api/file-requests" and file_service:
+                    return self.reply(200, file_service.list_requests(self.require_user()))
+                if path == "/api/file-stats" and file_service:
+                    self.require_user()
+                    return self.reply(200, {"users": file_service.statistics()})
+                if path == "/api/notifications" and notification_service:
+                    return self.reply(200, notification_service.list_for(self.require_user()))
+                if path == "/api/file-upload-rules" and file_service:
+                    user = self.require_user(admin=True)
+                    return self.reply(200, {"rules": file_service.upload_rules(user)})
+                if path == "/api/upload-requests" and file_service:
+                    self.require_user()
+                    from urllib.parse import parse_qs
+                    view = parse_qs(parsed_url.query).get("view", ["pending"])[0]
+                    if view not in {"pending", "history"}:
+                        raise AppError("Vista de solicitudes de subida inválida.")
+                    return self.reply(200, {"requests": file_service.list_upload_requests(view)})
+                if file_service and len(parts) == 3 and parts[:2] == ["api", "upload-requests"] and parts[2].isdigit():
+                    self.require_user()
+                    return self.reply(200, {"request": file_service.get_upload_request(int(parts[2]))})
+                if path == "/api/task-files" and file_service:
+                    self.require_user()
+                    from urllib.parse import parse_qs
+                    value = parse_qs(parsed_url.query).get("task_id", [""])[0]
+                    if not value.isdigit(): raise AppError("Referencia de tarea inválida.")
+                    return self.reply(200, file_service.associations(int(value)))
+                if path == "/api/task-file-activity" and file_service:
+                    self.require_user()
+                    from urllib.parse import parse_qs
+                    value = parse_qs(parsed_url.query).get("task_id", [""])[0]
+                    if not value.isdigit(): raise AppError("Referencia de tarea inválida.")
+                    return self.reply(200, file_service.task_activity(int(value)))
+                if path == "/api/developments/search":
+                    self.require_user()
+                    from urllib.parse import parse_qs
+                    query = parse_qs(parsed_url.query).get("q", [""])[0]
+                    return self.reply(200, {"developments": service.search_developments(query)})
+                if path == "/api/quality-stats":
+                    self.require_user()
+                    return self.reply(200, service.quality_statistics())
+                if len(parts) == 5 and parts[:2] == ["api", "tasks"] and parts[4] == "relations" and parts[3].isdigit():
+                    self.require_user()
+                    return self.reply(200, service.task_relations(parts[2], int(parts[3])))
+                if path == "/api/projects" and project_service:
+                    self.require_user()
+                    return self.reply(200, {"projects": project_service.list_projects()})
+                if path == "/api/projects/search" and project_service:
+                    self.require_user()
+                    from urllib.parse import parse_qs
+                    query = parse_qs(parsed_url.query)
+                    return self.reply(200, {"projects": project_service.search(query.get("q", [""])[0], query.get("assignee", [None])[0])})
+                if project_service and len(parts) == 3 and parts[:2] == ["api", "projects"] and parts[2].isdigit():
+                    self.require_user()
+                    return self.reply(200, {"project": project_service.get_project(int(parts[2]))})
+                if project_service and len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[2].isdigit() and parts[3] == "tasks":
+                    self.require_user()
+                    return self.reply(200, project_service.list_tasks(int(parts[2])))
+                if project_service and len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[2].isdigit() and parts[3] == "candidates":
+                    self.require_user()
+                    from urllib.parse import parse_qs
+                    query = parse_qs(parsed_url.query).get("q", [""])[0]
+                    return self.reply(200, {"tasks": project_service.candidates(int(parts[2]), query)})
                 if path == "/api/users":
                     user = self.require_user(admin=True)
                     return self.reply(200, {"users": auth_service.list_users(user)})
@@ -135,6 +222,84 @@ def make_handler(service, auth_service=None):
                         raise AppError("Sesión de página vencida. Recarga la página.", 403)
                     payload = self.read_json_body()
                     return self.reply(201, {"user": auth_service.create_user(payload, user)})
+                if auth_service and self.command == "PUT" and len(parts) == 3 and parts[:2] == ["api", "users"] and parts[2].isdigit():
+                    user = self.require_user(admin=True)
+                    if not secrets.compare_digest(self.headers.get("X-CSRF-Token", ""), csrf_token):
+                        raise AppError("Sesión de página vencida. Recarga la página.", 403)
+                    payload = self.read_json_body()
+                    return self.reply(200, {"user": auth_service.update_user_assignee(int(parts[2]), payload.get("assignee"), user)})
+                if file_service and path in ("/api/files/associate", "/api/file-requests"):
+                    user = self.require_user()
+                    if not secrets.compare_digest(self.headers.get("X-CSRF-Token", ""), csrf_token):
+                        raise AppError("Sesión de página vencida. Recarga la página.", 403)
+                    payload = self.read_json_body()
+                    if path == "/api/files/associate":
+                        return self.reply(200, file_service.associate(payload.get("task_id"), payload.get("paths"), user))
+                    return self.reply(201, {"request": file_service.create_request(payload.get("task_id"), payload.get("paths"), user)})
+                if file_service and path == "/api/file-upload-rules":
+                    user = self.require_user(admin=True)
+                    if not secrets.compare_digest(self.headers.get("X-CSRF-Token", ""), csrf_token):
+                        raise AppError("Sesión de página vencida. Recarga la página.", 403)
+                    payload = self.read_json_body()
+                    return self.reply(201, {"rule": file_service.add_night_upload_path(payload.get("path"), user)})
+                if file_service and path == "/api/upload-requests":
+                    user = self.require_user()
+                    if not secrets.compare_digest(self.headers.get("X-CSRF-Token", ""), csrf_token):
+                        raise AppError("Sesión de página vencida. Recarga la página.", 403)
+                    payload = self.read_json_body()
+                    request = file_service.create_upload_request(payload.get("task_id"), payload.get("paths"),
+                        payload.get("comments", ""), payload.get("sql_text", ""), payload.get("sql_attachment"), user)
+                    return self.reply(201, {"request": request})
+                if file_service and len(parts) == 4 and parts[:2] == ["api", "upload-requests"] and parts[2].isdigit() and parts[3] == "transfer-command":
+                    user = self.require_user()
+                    if not secrets.compare_digest(self.headers.get("X-CSRF-Token", ""), csrf_token):
+                        raise AppError("Sesión de página vencida. Recarga la página.", 403)
+                    self.read_json_body()
+                    return self.reply(200, {"transfer": file_service.generate_transfer_command(int(parts[2]), user)})
+                if file_service and len(parts) == 4 and parts[:2] == ["api", "upload-requests"] and parts[2].isdigit() and parts[3] == "confirm":
+                    user = self.require_user(admin=True)
+                    if not secrets.compare_digest(self.headers.get("X-CSRF-Token", ""), csrf_token):
+                        raise AppError("Sesión de página vencida. Recarga la página.", 403)
+                    self.read_json_body()
+                    return self.reply(200, {"request": file_service.confirm_upload_request(int(parts[2]), user)})
+                if file_service and len(parts) == 4 and parts[:2] == ["api", "file-requests"] and parts[2].isdigit() and parts[3] == "respond":
+                    user = self.require_user()
+                    if not secrets.compare_digest(self.headers.get("X-CSRF-Token", ""), csrf_token):
+                        raise AppError("Sesión de página vencida. Recarga la página.", 403)
+                    payload = self.read_json_body()
+                    return self.reply(200, {"request": file_service.respond(int(parts[2]), payload.get("decision"), payload.get("reason", ""), user)})
+                if notification_service and len(parts) == 4 and parts[:2] == ["api", "notifications"] and parts[3] == "read" and parts[2].isdigit():
+                    user = self.require_user()
+                    if not secrets.compare_digest(self.headers.get("X-CSRF-Token", ""), csrf_token):
+                        raise AppError("Sesión de página vencida. Recarga la página.", 403)
+                    self.read_json_body()
+                    return self.reply(200, {"notification": notification_service.mark_read(int(parts[2]), user)})
+                if notification_service and path == "/api/notifications/read-all":
+                    user = self.require_user()
+                    if not secrets.compare_digest(self.headers.get("X-CSRF-Token", ""), csrf_token):
+                        raise AppError("Sesión de página vencida. Recarga la página.", 403)
+                    self.read_json_body()
+                    return self.reply(200, notification_service.mark_all_read(user))
+                project_route = project_service and len(parts) >= 2 and parts[:2] == ["api", "projects"]
+                if project_route:
+                    user = self.require_user()
+                    if not secrets.compare_digest(self.headers.get("X-CSRF-Token", ""), csrf_token):
+                        raise AppError("Sesión de página vencida. Recarga la página.", 403)
+                    payload = self.read_json_body()
+                    if self.command == "POST" and len(parts) == 2:
+                        return self.reply(201, {"project": project_service.create_project(payload, user)})
+                    if len(parts) < 3 or not parts[2].isdigit():
+                        raise AppError("Referencia de proyecto inválida.", 404)
+                    project_id = int(parts[2])
+                    if self.command == "PUT" and len(parts) == 3:
+                        return self.reply(200, {"project": project_service.update_project(project_id, payload, user)})
+                    if self.command == "POST" and len(parts) == 4 and parts[3] == "tasks":
+                        if "task_id" in payload:
+                            if type(payload["task_id"]) is not int:
+                                raise AppError("Referencia de tarea inválida.")
+                            return self.reply(200, {"task": project_service.link_task(project_id, payload["task_id"], user)})
+                        return self.reply(201, {"task": project_service.create_task(project_id, payload, user)})
+                    return self.reply(404, {"error": "Recurso no encontrado."})
                 editing = self.command == "PUT" and len(parts) == 4 and parts[:2] == ["api", "tasks"]
                 if not editing and (self.command != "POST" or path not in ("/api/tasks", "/api/schedule")):
                     return self.reply(404, {"error": "Recurso no encontrado."})
@@ -165,6 +330,29 @@ def make_handler(service, auth_service=None):
         def do_PUT(self):
             self.do_POST()
 
+        def do_DELETE(self):
+            try:
+                path = unquote(urlsplit(self.path).path)
+                parts = path.strip("/").split("/")
+                if file_service and path == "/api/file-upload-rules":
+                    user = self.require_user(admin=True)
+                    if not secrets.compare_digest(self.headers.get("X-CSRF-Token", ""), csrf_token):
+                        raise AppError("Sesión de página vencida. Recarga la página.", 403)
+                    payload = self.read_json_body()
+                    return self.reply(200, {"rule": file_service.remove_night_upload_path(payload.get("path"), user)})
+                if not project_service or len(parts) != 5 or parts[:2] != ["api", "projects"] or parts[3] != "tasks" or not parts[2].isdigit() or not parts[4].isdigit():
+                    return self.reply(404, {"error": "Recurso no encontrado."})
+                user = self.require_user()
+                if not secrets.compare_digest(self.headers.get("X-CSRF-Token", ""), csrf_token):
+                    raise AppError("Sesión de página vencida. Recarga la página.", 403)
+                task = project_service.unlink_task(int(parts[2]), int(parts[4]), user)
+                self.reply(200, {"task": task})
+            except AppError as exc:
+                self.reply(exc.status, {"error": str(exc)})
+            except Exception:
+                logging.exception("Error al desvincular")
+                self.reply(500, {"error": "No se pudo desvincular la tarea."})
+
         def setup(self):
             super().setup()
             self.connection.settimeout(60)
@@ -174,8 +362,8 @@ def make_handler(service, auth_service=None):
 
 def main():
     parser = argparse.ArgumentParser(description="Antijira · gestión de tareas")
-    parser.add_argument("--host", default="0.0.0.0")
-    parser.add_argument("--port", type=int, default=10000)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8085)
     parser.add_argument("--init-db", action="store_true", help="Comprobar MongoDB y crear índices y contadores")
     parser.add_argument("--init-admin", action="store_true", help="Crear una sola vez el administrador permanente")
     args = parser.parse_args()
@@ -199,7 +387,13 @@ def main():
                 print(f"Administrador permanente creado: {user['username']}")
                 return
             try:
-                with ThreadingHTTPServer((args.host, args.port), make_handler(MongoTaskService(store), auth)) as server:
+                task_service = MongoTaskService(store)
+                projects = ProjectService(store, task_service)
+                notifications = NotificationService(store)
+                files = FileAvailabilityService(store, ExternalFileCatalog(), parameters, notifications=notifications)
+                files.task_service = task_service
+                task_service.file_service = files
+                with ThreadingHTTPServer((args.host, args.port), make_handler(task_service, auth, projects, files, notifications)) as server:
                     print(f"Antijira disponible en http://{args.host}:{args.port}", flush=True)
                     server.serve_forever()
             finally:

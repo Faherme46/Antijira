@@ -73,11 +73,69 @@ Para agregar una categoría, agrega un elemento con identificador y prefijo úni
 
 Pulsa Actualizar en la interfaz. Las categorías comparten una colección y se diferencian por el campo `category`; ya no corresponden a pestañas. Conserva identificadores y prefijos una vez utilizados. Retirar una categoría de la configuración no elimina sus tareas; pueden reasignarse a una categoría activa.
 
+El código de proyectos se configura en `config/parameters.json` mediante `project_code_prefix` y `project_code_digits`. La configuración inicial genera `PR-001`, `PR-002`, etc., con una secuencia independiente de DS y ER.
+
+## Proyectos
+
+Los proyectos son agrupadores independientes y no consumen tiempo en la planificación. Cada uno tiene nombre, descripción y un único responsable. Las tareas continúan ordenándose globalmente por responsable y prioridad, aunque pertenezcan a distintos proyectos o no tengan proyecto.
+
+Una tarea puede pertenecer como máximo a un proyecto. La pantalla **Proyectos** permite crear y editar proyectos, consultar su avance, crear una tarea vinculada, asociar una tarea existente compatible y desvincularla sin eliminarla. La asociación se puede iniciar tanto desde la edición de una tarea como desde el detalle de un proyecto; en ambos casos se usa una búsqueda por código o nombre, no un selector con la colección completa. El vínculo utiliza el identificador interno de MongoDB y no cambia el código, categoría, prioridad, fechas o historial de la tarea.
+
+El estado, avance y fechas del proyecto se calculan desde sus tareas:
+
+- **Pendiente**: ninguna tarea ha iniciado, incluidos los proyectos vacíos.
+- **En curso**: existe actividad y todavía quedan tareas sin terminar.
+- **Terminado**: todas las tareas están terminadas.
+- Avance: tareas terminadas dividido entre el total de tareas.
+- Fechas planeadas: primera fecha de inicio y última fecha final entre sus tareas.
+- Fechas reales: primer inicio real y última finalización real, esta última solo cuando todas terminaron.
+
+El responsable de una tarea vinculada debe coincidir con el del proyecto. Para cambiar uno de los responsables primero deben desvincularse las tareas correspondientes. Crear, editar, asociar y desvincular genera registros de auditoría.
+
+El cronograma muestra una franja global azul desde el primer inicio planeado hasta la última entrega planeada del proyecto. La franja es informativa, no ocupa un carril ni genera una planificación adicional. Las estadísticas resumen por responsable proyectos pendientes, en curso y terminados, tareas vinculadas y días estimados acumulados.
+
+## Relación entre errores y desarrollos
+
+Las tareas de categoría **Error** pueden registrar opcionalmente un único desarrollo de origen. El formulario permite buscarlo por código o nombre; los errores antiguos siguen siendo válidos sin esta relación. Un desarrollo puede tener múltiples errores asociados y, al editarlo, se muestran enlaces para navegar a cada uno. La relación usa el identificador interno, no copia el proyecto y no modifica responsable, prioridad, estado, fechas ni planificación.
+
+Cada cambio conserva en el historial y la auditoría el usuario, la fecha y los identificadores anterior y nuevo. MongoDB valida que el origen exista y pertenezca a la categoría **Desarrollo**. Un desarrollo con errores relacionados no puede cambiar de categoría mientras conserve esas relaciones.
+
+La vista **Calidad** separa al responsable del desarrollo del responsable asignado a corregir el error. Presenta desarrollos y errores por responsable, desarrollos con errores, errores pendientes y terminados, errores sin origen conocido y la tasa de errores registrados por desarrollo. Estos datos describen relaciones registradas; no representan una medición absoluta de defectos ni atribuyen culpabilidad automáticamente.
+
+## Explorador y disponibilidad de archivos
+
+La vista **Archivos** consulta un catálogo externo de solo lectura, construye el árbol de carpetas a partir del contrato real `name`, `path` y `type`, permite buscar por nombre o ruta y muestra cada archivo como disponible, pendiente o en uso. Antijira no descarga el contenido del archivo.
+
+Actualmente `config/file_explorer.json` usa temporalmente `source_file: path_example.json`, por lo que el explorador funciona sin conexión externa con la respuesta real guardada. Para producción se reemplaza `source_file` por `endpoint`, tiempo de espera y, si aplica, encabezados de autenticación; también se puede definir `ANTIJIRA_FILE_ENDPOINT`. El archivo privado está ignorado por Git. Una respuesta inválida, duplicada, insegura o inaccesible se presenta como un error controlado.
+
+Desde el explorador se busca una tarea existente, se seleccionan rutas y se pueden asociar o solicitar. Las asociaciones conservan tarea, ruta normalizada, nombre, usuario y fecha. Las reclamaciones usan la ruta completa como identificador único, por lo que una solicitud pendiente o una ocupación impide otra incompatible incluso ante intentos concurrentes.
+
+Todos los usuarios activos distintos del solicitante participan en la aprobación. Cada respuesta queda registrada; un rechazo exige motivo. Con aprobación total los archivos pasan a uso. Después de diez minutos puede aprobarse por excepción únicamente cuando falta exactamente una respuesta, no existen rechazos, el usuario ausente no ocupa las rutas y las reclamaciones siguen siendo compatibles. El evento conserva usuario ausente, solicitud, creación, aprobación, tiempo transcurrido y motivo.
+
+Al pasar una tarea a un estado terminado se liberan sus archivos y se cancelan solicitudes pendientes. Los estados intermedios, incluidos **Por subir** y **Subida** cuando estén configurados, no liberan rutas. La vista también muestra solicitudes, respuestas pendientes, notificaciones y estadísticas de aprobación por usuario.
+
+Los administradores pueden registrar en **Usuarios y auditoría** rutas clasificadas como **Solo subida nocturna**. Las rutas se normalizan y se validan contra el catálogo; los archivos no registrados se consideran de subida diurna. La clasificación se muestra en el explorador y es únicamente informativa: no introduce restricciones por hora. Agregar o quitar una ruta queda registrado en la auditoría.
+
+Cuando una tarea está en **Por subir** y conserva archivos aprobados en uso, la vista **Archivos** permite crear una solicitud de subida explícita. La solicitud congela tarea, responsable, rutas, clasificación diurna/nocturna, comentarios, SQL escrito y, opcionalmente, un adjunto `.sql` de máximo 512 KB. El contenido SQL se almacena en MongoDB, solo se entrega a usuarios autenticados y nunca se ejecuta. Una tarea no puede tener dos solicitudes pendientes.
+
+Las solicitudes se consultan en una vista compartida con filtros por tarea, responsable y clasificación, separando visualmente subidas diurnas y nocturnas. La lista no carga el contenido SQL; este se obtiene únicamente al abrir el detalle, desde donde puede copiarse.
+
+Desde el detalle también puede generarse y copiarse el procedimiento SCP, sin ejecutarlo. La configuración local `config/file_transfer.json` define ejecutable, archivo de identidad, origen, usuario, servidor y destino; `config/file_transfer.example.json` sirve como plantilla y el archivo real no se versiona. Para cada ruta guardada en la solicitud se genera un comando desde `/var/www/pre` hacia el mismo directorio relativo bajo `/var/www/html`. Antijira nunca lee ni expone el contenido de la llave privada. Cada generación queda registrada en la auditoría.
+
+El estado **SUBIDA** forma parte del flujo entre **POR SUBIR** y **TERMINADO**. Solo un administrador puede confirmar una solicitud pendiente o marcar una tarea como Subida. La confirmación registra administrador y fecha, conserva su historial y cambia la tarea mediante el control de revisión vigente. Este cambio no establece la fecha real de finalización ni libera los archivos; la liberación sigue ocurriendo únicamente al pasar la tarea a **TERMINADO**.
+
+Las notificaciones se almacenan en MongoDB por destinatario. La campana muestra hasta 50 avisos recientes, el contador de no leídos y el estado actual de la acción. Las solicitudes de disponibilidad avisan a quienes deben responder y comunican al solicitante su aprobación o rechazo; las solicitudes de subida avisan a todos los administradores activos. Abrir un aviso lleva directamente a la solicitud en **Archivos** y lo marca como leído, pero nunca elimina la acción pendiente. El usuario puede habilitar avisos del navegador; si no concede permiso, la campana y el módulo de Archivos continúan disponibles.
+
+Las cuentas pueden asociarse a uno de los responsables configurados. Un usuario común solo puede buscar tareas, asociar archivos y crear solicitudes de disponibilidad o subida para ese responsable; los administradores pueden operar sobre todas. Para usuarios antiguos sin asociación explícita se intenta una coincidencia normalizada entre el nombre de usuario y el responsable.
+
+El módulo de Archivos separa **Pendientes**, **Historial** y **Mis usos activos**. Los usos activos se agrupan por tarea y permiten seleccionarla directamente para asociar más archivos o iniciar la solicitud de subida. Al abrir una solicitud de subida el comando SCP se genera automáticamente, se ofrece con un botón compacto de copia y la confirmación administrativa aparece al final del modal.
+
 ## Persistencia y concurrencia
 
 Colecciones de `antijira`:
 
 - `tasks`: documentos de tareas, categoría, código, prioridad Decimal128, duración, fechas, descripción, requerimiento, tiempo muerto, revisión e historial por usuario.
+- `projects`: datos propios del proyecto, responsable, código independiente, revisión e historial. Sus fechas, estado y avance se derivan de tareas.
 - `users`: usuarios con contraseña derivada mediante scrypt y roles `user` o `admin`.
 - `sessions`: sesiones temporales con el token almacenado como hash y vencimiento automático.
 - `audit`: registro consultable por administradores de las acciones y su responsable.
@@ -149,12 +207,13 @@ Las pruebas nuevas usan `mongomock` solo como doble de MongoDB; nunca es un back
 
 - `antijira/mongodb.py`: conexión, índices, contadores, persistencia, control de versión e importación.
 - `antijira/mongo_service.py`: casos de uso con las validaciones actuales.
+- `antijira/project_service.py`: reglas, relaciones y cálculos derivados de proyectos.
 - `antijira/domain.py` y `antijira/calendar_co.py`: reglas del modelo y calendario.
 - `app.py`: servidor HTTP y API.
 - `migrate_sheets.py`: importación opcional desde Sheets.
-- `templates/` y `static/`: interfaz actual conservada.
+- `templates/` y `static/`: interfaz de tareas, proyectos, tabla, cronograma, acceso y auditoría.
 - `tests/test_mongodb.py`: pruebas del nuevo repositorio.
 
-La aplicación mantiene el alcance de acceso actual: no incorpora autenticación de usuarios. Para acceso remoto público se necesita un despliegue con TLS y control de acceso.
+La aplicación incorpora autenticación por usuario y contraseña, sesiones, CSRF, roles y auditoría. Para acceso remoto público se requiere además un despliegue HTTPS correctamente configurado.
 
 Referencias: [conexión de aplicaciones a Atlas](https://www.mongodb.com/docs/atlas/driver-connection/), [atomicidad de MongoDB](https://www.mongodb.com/docs/manual/core/write-operations-atomicity/) y [documentación de PyMongo](https://www.mongodb.com/docs/languages/python/pymongo-driver/current/).

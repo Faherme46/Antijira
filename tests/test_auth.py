@@ -40,11 +40,17 @@ class AuthTests(unittest.TestCase):
         self.assertIsNone(self.auth.authenticate(token))
 
     def test_admin_creates_users_but_regular_user_cannot(self):
-        user = self.auth.create_user({"username":"maria", "password":"Clave-temporal-2026", "role":"user"}, self.admin)
+        user = self.auth.create_user({"username":"maria", "password":"Clave-temporal-2026", "role":"user",
+            "assignee":parameters()["people"][0]}, self.admin)
         self.assertEqual(user["role"], "user")
+        self.assertEqual(user["assignee"], parameters()["people"][0])
+        updated = self.auth.update_user_assignee(user["id"], parameters()["people"][1], self.admin)
+        self.assertEqual(updated["assignee"], parameters()["people"][1])
         with self.assertRaises(AppError) as error:
             self.auth.create_user({"username":"pedro", "password":"Clave-temporal-2026"}, user)
         self.assertEqual(error.exception.status, 403)
+        with self.assertRaises(AppError):
+            self.auth.update_user_assignee(user["id"], parameters()["people"][0], user)
 
     def test_task_actions_keep_actor_and_dead_time(self):
         service = MongoTaskService(self.store)
@@ -58,7 +64,8 @@ class AuthTests(unittest.TestCase):
 
     def test_only_admin_can_correct_real_dates_but_status_stamps_them(self):
         service = MongoTaskService(self.store)
-        user = self.auth.create_user({"username":"operador", "password":"Clave-temporal-2026", "role":"user"}, self.admin)
+        user = self.auth.create_user({"username":"operador", "password":"Clave-temporal-2026", "role":"user",
+            "assignee":parameters()["people"][0]}, self.admin)
         created = service.create_task(task_payload(), user)
         with self.assertRaises(AppError) as error:
             service.update_task(created["category"], created["id"], {"revision":created["revision"], "actual_start":"2026-10-20"}, user)
@@ -67,6 +74,27 @@ class AuthTests(unittest.TestCase):
         self.assertTrue(started["actual_start"])
         corrected = service.update_task(started["category"], started["id"], {"revision":started["revision"], "actual_start":"2026-10-20"}, self.admin)
         self.assertEqual(corrected["actual_start"], "2026-10-20")
+
+    def test_task_owner_and_status_transition_permissions(self):
+        service = MongoTaskService(self.store)
+        people = parameters()["people"]
+        owner = self.auth.create_user({"username":"dueno", "password":"Clave-temporal-2026", "role":"user", "assignee":people[0]}, self.admin)
+        other = self.auth.create_user({"username":"otro", "password":"Clave-temporal-2026", "role":"user", "assignee":people[1]}, self.admin)
+        task = service.create_task(task_payload(), owner)
+        with self.assertRaises(AppError) as error:
+            service.update_task(task["category"], task["id"], {"revision":task["revision"], "priority":"8"}, other)
+        self.assertEqual(error.exception.status, 403)
+        task = service.update_task(task["category"], task["id"], {"revision":task["revision"], "status":"EN CURSO"}, owner)
+        with self.assertRaises(AppError):
+            service.update_task(task["category"], task["id"], {"revision":task["revision"], "status":"POR SUBIR"}, owner)
+        task = service.update_task(task["category"], task["id"], {"revision":task["revision"], "status":"EN PRUEBAS"}, owner)
+        with self.assertRaises(AppError):
+            service.update_task(task["category"], task["id"], {"revision":task["revision"], "status":"POR SUBIR"}, owner)
+        task = service.update_task(task["category"], task["id"], {"revision":task["revision"], "status":"POR SUBIR"}, self.admin)
+        with self.assertRaises(AppError):
+            service.update_task(task["category"], task["id"], {"revision":task["revision"], "status":"SUBIDA"}, self.admin)
+        task = service.update_task(task["category"], task["id"], {"revision":task["revision"], "status":"TERMINADO"}, owner)
+        self.assertEqual(task["status"], "TERMINADO")
 
     def test_five_failed_logins_lock_account(self):
         for _ in range(5):

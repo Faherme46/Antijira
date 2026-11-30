@@ -39,7 +39,7 @@ function renderTaskTable(tasks) {
       <td class="table-name"><button type="button" data-task-index="${index}" title="Abrir edición completa">${escapeHtml(task.name)}</button><small>${escapeHtml(task.category_name || task.category)}${task.attachments?.length?` · ↗ ${task.attachments.length} adjunto(s)`:''}</small></td>
       <td>${escapeHtml(task.module)}</td>
       <td>${input('priority','Prioridad',values.priority,code,'type="text" inputmode="decimal" maxlength="30"')}</td>
-      <td>${select('status','Estado',values.status,options(state.config.statuses,values.status),code)}</td>
+      <td>${select('status','Estado',values.status,options(allowedTaskStatuses(task),values.status),code)}</td>
       <td>${select('assignee','Responsable',values.assignee,options(state.config.people,values.assignee),code)}</td>
       <td class="dead-time-cell"><input name="dead_time" type="checkbox" aria-label="Tiempo muerto ${escapeHtml(code)}" ${values.dead_time?'checked':''}></td>
       <td>${input('planned_start','Inicio previsto',values.planned_start,code,'type="date"')}</td>
@@ -52,6 +52,10 @@ function renderTaskTable(tasks) {
     </tr>`;
   }).join("")}</tbody></table>`;
   container.scrollLeft=scroll;
+  container.querySelectorAll("[data-table-key]").forEach(row=>{
+    const task=state.tasks.find(item=>tableKey(item)===row.dataset.tableKey);
+    if(task&&!canEditTask(task))row.querySelectorAll("input,select,[data-table-action]").forEach(control=>{control.disabled=true;control.dataset.locked="true";control.title="Solo el responsable o un administrador puede modificar esta tarea";});
+  });
   if(state.busy) container.querySelectorAll("input,select,button").forEach(el=>el.disabled=true);
 }
 
