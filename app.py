@@ -158,8 +158,12 @@ def make_handler(service, auth_service=None, project_service=None, file_service=
                 if path == "/api/developments/search":
                     self.require_user()
                     from urllib.parse import parse_qs
-                    query = parse_qs(parsed_url.query).get("q", [""])[0]
-                    return self.reply(200, {"developments": service.search_developments(query)})
+                    query = parse_qs(parsed_url.query)
+                    project_value = query.get("project_id", [None])[0]
+                    if project_value is not None and not project_value.isdigit():
+                        raise AppError("Referencia de proyecto inválida.")
+                    project_id = int(project_value) if project_value is not None else None
+                    return self.reply(200, {"developments": service.search_developments(query.get("q", [""])[0], project_id)})
                 if path == "/api/quality-stats":
                     self.require_user()
                     return self.reply(200, service.quality_statistics())

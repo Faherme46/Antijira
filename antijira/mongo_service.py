@@ -33,10 +33,12 @@ class MongoTaskService:
         tasks.sort(key=order, reverse=True)
         return {"tasks": tasks, "warnings": []}
 
-    def search_developments(self, query):
+    def search_developments(self, query, project_id=None):
         if not isinstance(query, str) or len(query.strip()) < 2:
             return []
-        return self.store.search_developments(query)
+        if project_id is not None and type(project_id) is not int:
+            raise AppError("Referencia de proyecto inválida.")
+        return self.store.search_developments(query, project_id)
 
     def search_tasks(self, query, actor=None):
         if not isinstance(query, str) or len(query.strip()) < 2:
@@ -148,13 +150,14 @@ class MongoTaskService:
                     "POR SUBIR": {"TERMINADO"},
                     "SUBIDA": {"TERMINADO"},
                 }
-                if actor.get("role") == "admin":
-                    allowed["EN PRUEBAS"] = {"POR SUBIR"}
-                    allowed["EN PAUSA"] = {"PENDIENTE", "EN CURSO", "EN PRUEBAS", "POR SUBIR", "TERMINADO"}
-                    for source in ("PENDIENTE", "EN CURSO", "EN PRUEBAS", "POR SUBIR"):
-                        allowed[source].add("EN PAUSA")
-                if target not in allowed.get(current, set()):
-                    raise AppError(f"No tienes permiso para cambiar una tarea de {current} a {target}.", 403)
+                if actor.get("role") != "admin":
+                    # allowed["EN PRUEBAS"] = {"POR SUBIR","EN CURSO"}
+                    # allowed["EN PAUSA"] = {"PENDIENTE", "EN CURSO", "EN PRUEBAS", "POR SUBIR", "TERMINADO"}
+                    # for source in ("PENDIENTE", "EN CURSO", "EN PRUEBAS", "POR SUBIR"):
+                    #     allowed[source].add("EN PAUSA")
+                    #     allowed[source].add("EN PAUSA")
+                    if target not in allowed.get(current, set()):
+                        raise AppError(f"No tienes permiso para cambiar una tarea de {current} a {target}.", 403)
         if old.get("project_id") and "assignee" in payload:
             project = self.store.get_project(old["project_id"])
             if project and payload.get("assignee") != project.get("assignee"):

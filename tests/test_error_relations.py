@@ -65,7 +65,8 @@ class ErrorRelationTests(unittest.TestCase):
 
     def test_quality_statistics_distinguish_development_and_correction_owner(self):
         people = parameters()["people"]
-        development = self.service.create_task(payload(name="Desarrollo", assignee=people[0]), self.actor)
+        project = self.store.create_project({"name":"Proyecto calidad", "description":"", "assignee":people[0]}, self.actor)
+        development = self.service.create_task({**payload(name="Desarrollo", assignee=people[0]), "project_id":project["id"]}, self.actor)
         self.service.create_task({**payload("error", "Error vinculado", assignee=people[1]),
                                   "origin_development_id": development["id"]}, self.actor)
         self.service.create_task(payload("error", "Error desconocido", assignee=people[1], status="TERMINADO"), self.actor)
@@ -74,19 +75,25 @@ class ErrorRelationTests(unittest.TestCase):
             "unknown_origin": 1, "developments_with_errors": 1, "error_rate": 100.0})
         development_owner = next(item for item in stats["development_owners"] if item["assignee"] == people[0])
         correction_owner = next(item for item in stats["correction_owners"] if item["assignee"] == people[1])
-        self.assertEqual((development_owner["linked_errors"], development_owner["developments_with_errors"]), (1, 1))
+        self.assertEqual((development_owner["linked_errors"], development_owner["developments_with_errors"], development_owner["projects"]), (1, 1, 1))
         self.assertEqual((correction_owner["errors"], correction_owner["pending"], correction_owner["completed"]), (2, 1, 1))
+        self.assertEqual((stats["projects"][0]["id"], stats["projects"][0]["error_count"], stats["projects"][0]["development_count"]), (project["id"], 1, 1))
 
     def test_search_relations_and_statistics_http_endpoints(self):
-        development = self.service.create_task(payload(name="Buscador de cartera"), self.actor)
+        person = parameters()["people"][0]
+        project = self.store.create_project({"name":"Proyecto buscador", "description":"", "assignee":person}, self.actor)
+        development = self.service.create_task({**payload(name="Buscador de cartera"), "project_id":project["id"]}, self.actor)
         self.service.create_task({**payload("error", "Error HTTP"), "origin_development_id": development["id"]}, self.actor)
+        self.service.create_task(payload(name="Buscador cartera fuera del proyecto"), self.actor)
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.service))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         base = f"http://127.0.0.1:{server.server_port}"
         try:
             with urlopen(base + "/api/developments/search?q=cartera") as response:
-                self.assertEqual(json.load(response)["developments"][0]["id"], development["id"])
+                self.assertEqual(len(json.load(response)["developments"]), 2)
+            with urlopen(base + f"/api/developments/search?q=cartera&project_id={project['id']}") as response:
+                self.assertEqual([item["id"] for item in json.load(response)["developments"]], [development["id"]])
             with urlopen(base + f"/api/tasks/desarrollo/{development['id']}/relations") as response:
                 self.assertEqual(len(json.load(response)["related_errors"]), 1)
             with urlopen(base + "/api/quality-stats") as response:

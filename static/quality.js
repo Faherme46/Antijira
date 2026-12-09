@@ -38,8 +38,9 @@ window.renderTaskRelationControl=async function(task=null){
   search.value="";
   if(!supported)return;
   if(category==="error"){
+    const projectId=task?.project_id??state.projectForNew?.id??null;
     $("#task-origin-label").textContent="Desarrollo de origen (opcional)";
-    $("#task-origin-help").textContent="Relaciona este error con un desarrollo sin modificar responsable, prioridad, fechas, planificación o proyecto.";
+    $("#task-origin-help").textContent=projectId?"La búsqueda mostrará únicamente desarrollos del proyecto seleccionado.":"Relaciona este error con un desarrollo sin modificar responsable, prioridad, fechas, planificación o proyecto.";
     search.hidden=false;related.hidden=true;related.innerHTML="";
     if(task?.category==="error")state.originDevelopment=task.origin_development_id?{id:task.origin_development_id,code:"Desarrollo",name:"Cargando…"}:null;
     renderOriginCurrent();
@@ -80,7 +81,8 @@ $("#task-origin-search").addEventListener("input",async event=>{
   const query=event.target.value.trim(),results=$("#task-origin-results"),generation=++relationSearchGeneration;
   if(query.length<2){results.innerHTML="";return;}
   try{
-    const data=await api(`/api/developments/search?q=${encodeURIComponent(query)}`);
+    const projectId=state.editing?.project_id??state.projectForNew?.id??null;
+    const data=await api(`/api/developments/search?q=${encodeURIComponent(query)}${projectId?`&project_id=${projectId}`:""}`);
     if(generation!==relationSearchGeneration)return;
     const developments=data.developments.filter(item=>item.id!==state.editing?.id);
     results.innerHTML=developments.length?developments.map(item=>`<button type="button" data-origin-development="${item.id}"><b>${escapeHtml(item.code)}</b><span>${escapeHtml(item.name)}</span><small>${escapeHtml(item.assignee)}</small></button>`).join(""):'<p>Sin desarrollos coincidentes.</p>';
@@ -108,14 +110,14 @@ window.loadQualityStats=async function(){
     const data=await api("/api/quality-stats");qualityState.data=data;
     const summary=[['Desarrollos',data.summary.developments],['Errores registrados',data.summary.errors],['Errores asociados',data.summary.linked_errors],['Origen desconocido',data.summary.unknown_origin],['Desarrollos con errores',data.summary.developments_with_errors],['Errores por desarrollo',`${data.summary.error_rate}%`]];
     $("#quality-summary").innerHTML=summary.map(([label,value])=>`<article><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></article>`).join("");
-    $("#quality-development-owners").innerHTML=qualityTable(['Responsable','Desarrollos','Con errores','Errores asociados','Tasa'],data.development_owners.map(item=>`<tr><td>${escapeHtml(item.assignee)}</td><td>${item.developments}</td><td>${item.developments_with_errors}</td><td>${item.linked_errors}</td><td>${item.error_rate}%</td></tr>`));
+    $("#quality-development-owners").innerHTML=qualityTable(['Responsable','Proyectos','Desarrollos','Con errores','Errores asociados','Tasa'],data.development_owners.map(item=>`<tr><td>${escapeHtml(item.assignee)}</td><td>${item.projects}</td><td>${item.developments}</td><td>${item.developments_with_errors}</td><td>${item.linked_errors}</td><td>${item.error_rate}%</td></tr>`));
     $("#quality-correction-owners").innerHTML=qualityTable(['Responsable','Errores','Pendientes','Terminados','Sin origen'],data.correction_owners.map(item=>`<tr><td>${escapeHtml(item.assignee)}</td><td>${item.errors}</td><td>${item.pending}</td><td>${item.completed}</td><td>${item.unknown_origin}</td></tr>`));
-    $("#quality-developments").innerHTML=qualityTable(['Desarrollo','Responsable desarrollo','Errores','Pendientes','Terminados','Responsables corrección'],data.developments.map(item=>`<tr class="quality-development-row" data-quality-development="${item.id}"><td><b>${escapeHtml(item.code)}</b><small>${escapeHtml(item.name)}</small></td><td>${escapeHtml(item.assignee)}</td><td>${item.error_count}</td><td>${item.pending_errors}</td><td>${item.completed_errors}</td><td>${escapeHtml(item.correction_assignees.join(', ')||'—')}</td></tr>`));
+    $("#quality-developments").innerHTML=qualityTable(['Proyecto','Responsable','Desarrollos','Errores','Pendientes','Terminados','Responsables corrección'],data.projects.map(item=>`<tr class="quality-development-row" data-quality-project="${item.id}"><td><b>${escapeHtml(item.code)}</b><small>${escapeHtml(item.name)}</small></td><td>${escapeHtml(item.assignee)}</td><td>${item.development_count}</td><td>${item.error_count}</td><td>${item.pending_errors}</td><td>${item.completed_errors}</td><td>${escapeHtml(item.correction_assignees.join(', ')||'—')}</td></tr>`));
   }catch(error){$("#quality-summary").innerHTML=`<p class="muted-note">${escapeHtml(error.message)}</p>`;}
 };
 
 $("#quality-refresh").addEventListener("click",loadQualityStats);
-$("#quality-developments").addEventListener("click",async event=>{
-  const row=event.target.closest("[data-quality-development]");if(!row)return;
-  try{const data=await api(`/api/tasks/desarrollo/${row.dataset.qualityDevelopment}/relations`);relationTaskOpen(data.task);}catch(error){notice(error.message,"danger");}
+$("#quality-developments").addEventListener("click",event=>{
+  const row=event.target.closest("[data-quality-project]");if(!row)return;
+  projectState.selected={id:Number(row.dataset.qualityProject)};location.hash="projects";switchView();
 });

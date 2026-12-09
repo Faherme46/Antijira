@@ -183,10 +183,12 @@ class MongoStore:
         return self.public(self.db.tasks.find_one({"_id": task_id}))
 
     @database_operation
-    def search_developments(self, query):
+    def search_developments(self, query, project_id=None):
         self.initialize()
         pattern = re.compile(re.escape(query.strip()), re.IGNORECASE)
         filters = {"category": "desarrollo", "$or": [{"code": pattern}, {"name": pattern}]}
+        if project_id is not None:
+            filters["project_id"] = project_id
         return [self.public(document) for document in self.db.tasks.find(filters).sort("updated_at", -1).limit(20)]
 
     @database_operation
@@ -216,7 +218,7 @@ class MongoStore:
     def quality_statistics(self, completed_statuses):
         self.initialize()
         developments = list(self.db.tasks.find(
-            {"category": "desarrollo"}, {"_id": 1, "code": 1, "name": 1, "assignee": 1}
+            {"category": "desarrollo"}, {"_id": 1, "code": 1, "name": 1, "assignee": 1, "project_id": 1}
         ))
         errors = list(self.db.tasks.find(
             {"category": "error"}, {"_id": 1, "origin_development_id": 1, "assignee": 1, "status": 1}
@@ -229,8 +231,10 @@ class MongoStore:
         for development in developments:
             owner = development.get("assignee") or "Sin responsable"
             row = owner_rows.setdefault(owner, {"assignee": owner, "developments": 0,
-                "linked_errors": 0, "developments_with_errors": 0, "error_rate": 0})
+                "linked_errors": 0, "developments_with_errors": 0, "error_rate": 0, "project_ids": set()})
             row["developments"] += 1
+            if development.get("project_id") is not None:
+                row["project_ids"].add(development["project_id"])
         errors_by_development = {}
         for error in valid_errors:
             errors_by_development.setdefault(error["origin_development_id"], []).append(error)
@@ -240,6 +244,7 @@ class MongoStore:
             owner_rows[owner]["developments_with_errors"] += 1
         for row in owner_rows.values():
             row["error_rate"] = round(row["linked_errors"] / row["developments"] * 100, 1) if row["developments"] else 0
+            row["projects"] = len(row.pop("project_ids"))
 
         correction_rows = {}
         for error in errors:
@@ -263,6 +268,23 @@ class MongoStore:
                 "completed_errors": sum(item.get("status") in completed for item in linked),
                 "correction_assignees": sorted({item.get("assignee") or "Sin responsable" for item in linked})})
         development_rows.sort(key=lambda item: (-item["error_count"], item["code"]))
+        projects = list(self.db.projects.find({}, {"code": 1, "name": 1, "assignee": 1}))
+        developments_by_project = {}
+        for development in developments:
+            if development.get("project_id") is not None:
+                developments_by_project.setdefault(development["project_id"], []).append(development)
+        project_rows = []
+        for project in projects:
+            project_developments = developments_by_project.get(project["_id"], [])
+            linked = [error for development in project_developments
+                for error in errors_by_development.get(development["_id"], [])]
+            project_rows.append({"id": project["_id"], "code": project.get("code", ""),
+                "name": project.get("name", ""), "assignee": project.get("assignee", ""),
+                "development_count": len(project_developments), "error_count": len(linked),
+                "pending_errors": sum(item.get("status") not in completed for item in linked),
+                "completed_errors": sum(item.get("status") in completed for item in linked),
+                "correction_assignees": sorted({item.get("assignee") or "Sin responsable" for item in linked})})
+        project_rows.sort(key=lambda item: (-item["error_count"], item["code"]))
         return {
             "summary": {"developments": len(developments), "errors": len(errors),
                 "linked_errors": len(valid_errors), "unknown_origin": len(errors) - len(valid_errors),
@@ -271,6 +293,7 @@ class MongoStore:
             "development_owners": sorted(owner_rows.values(), key=lambda item: item["assignee"]),
             "correction_owners": sorted(correction_rows.values(), key=lambda item: item["assignee"]),
             "developments": development_rows,
+            "projects": project_rows,
         }
 
     @staticmethod

@@ -375,11 +375,11 @@ function showDetail(index) {
 
 function syncScope() {
   const selectedPeople = multiValues("#filter-person").size, totalPeople = document.querySelectorAll("#filter-person input[type=checkbox]").length;
-  const individual = selectedPeople > 0 && selectedPeople < totalPeople;
-  $("#general-view").classList.toggle("selected", !individual);
-  $("#person-view").classList.toggle("selected", individual);
-  $("#general-view").setAttribute("aria-pressed", String(!individual));
-  $("#person-view").setAttribute("aria-pressed", String(individual));
+  // const individual = selectedPeople > 0 && selectedPeople < totalPeople;
+  // $("#general-view").classList.toggle("selected", !individual);
+  // $("#person-view").classList.toggle("selected", individual);
+  // $("#general-view").setAttribute("aria-pressed", String(!individual));
+  // $("#person-view").setAttribute("aria-pressed", String(individual));
   render();
 }
 
@@ -424,7 +424,7 @@ no vuelvas a registrarla.`, "warning");
 $("#filter-category").addEventListener("change", render);
 $("#filter-task-query").addEventListener("input", render);
 $("#refresh").addEventListener("click", () => refresh());
-document.querySelector(".filter-controls").addEventListener("change", event => {
+document.querySelector(".filter-controls").addEventListener("input", event => {
   if (!event.target.matches(".multi-filter input")) return;
   const control = event.target.closest(".multi-filter");
   const labels = { "filter-person": "Todos los responsables", "filter-status": "Todos los estados" };
