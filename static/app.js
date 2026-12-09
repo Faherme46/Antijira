@@ -18,10 +18,10 @@ function allowedTaskStatuses(task) {
   if (!task) return window.authState?.user?.role === "admin" ? state.config.statuses.filter(status => status !== "SUBIDA") : [state.config.statuses[0]];
   if (!canEditTask(task)) return [task.status];
   const next = {"PENDIENTE":["EN CURSO"],"EN CURSO":["EN PRUEBAS"],"POR SUBIR":["TERMINADO"],"SUBIDA":["TERMINADO"]};
+  
   if (window.authState?.user?.role === "admin") {
-    next["EN PRUEBAS"]=["POR SUBIR"];
-    next["EN PAUSA"]=["PENDIENTE","EN CURSO","EN PRUEBAS","POR SUBIR","TERMINADO"];
-    ["PENDIENTE","EN CURSO","EN PRUEBAS","POR SUBIR"].forEach(status=>next[status]=[...(next[status]||[]),"EN PAUSA"]);
+    
+    return ["PENDIENTE","EN CURSO","EN PRUEBAS","POR SUBIR","SUBIDA","TERMINADO","EN PAUSA"];
   }
   return [...new Set([task.status,...(next[task.status]||[])])];
 }
