@@ -150,6 +150,7 @@ class MongoTaskService:
                     "POR SUBIR": {"TERMINADO"},
                     "SUBIDA": {"TERMINADO"},
                 }
+                print("actor transitions:", actor.get("role") )
                 if actor.get("role") != "admin":
                     # allowed["EN PRUEBAS"] = {"POR SUBIR","EN CURSO"}
                     # allowed["EN PAUSA"] = {"PENDIENTE", "EN CURSO", "EN PRUEBAS", "POR SUBIR", "TERMINADO"}
