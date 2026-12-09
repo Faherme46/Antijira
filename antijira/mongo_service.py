@@ -158,7 +158,7 @@ class MongoTaskService:
                     #     allowed[source].add("EN PAUSA")
                     #     allowed[source].add("EN PAUSA")
                     if target not in allowed.get(current, set()):
-                        raise AppError(f"No tienes permiso para cambiar una tarea de {current} a {target}.", 403)
+                        raise AppError(f"No tiene permiso para cambiar una tarea de {current} a {target}.", 403)
         if old.get("project_id") and "assignee" in payload:
             project = self.store.get_project(old["project_id"])
             if project and payload.get("assignee") != project.get("assignee"):
